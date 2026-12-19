@@ -17,7 +17,14 @@ TablePilot Pro is a full-stack restaurant QR ordering, kitchen operations, and a
 - **Live order tracking** with visual progress timeline (`New` → `Accepted` → `Preparing` → `Ready` → `Served` → `Paid`), manual order-code lookup from any device, and rejection/cancellation reason display.
 - **Service requests** (`Waiter`, `Bill`, `Water`, `Cutlery`, `Help`) with optional guest note and automatic duplicate prevention.
 
-### 2. Staff & Kitchen Dashboard (`/staff.html`)
+### 2. Dedicated Kitchen Display System (`/kitchen.html`)
+- **High-contrast dark KDS** designed for kitchen monitors and tablets with large touch targets, live digital clock, fullscreen toggle, and keyboard shortcuts (`1–4`, `R`, `M`, `F`).
+- **Live priority ticket board** ordered FIFO with color-coded elapsed timers (green → amber → pulsing red overdue), **tappable item plating checklists** (persisted locally), special cooking notes, Dine-in / Delivery / GPS badges, quick **`−5m` / `+5m` / `+10m`** prep-time buttons, and one-tap **Accept / Start Cook / Mark Ready / Reject** actions.
+- **All-Day Prep Batching** aggregating total quantities of each dish queued across active cooking tickets with per-table/delivery breakdowns and notes.
+- **Quick 86 / Stock Control** to mark dishes sold out or back in stock in one tap directly from the kitchen.
+- **Recently Completed Today** recall list showing actual vs. estimated preparation times.
+
+### 3. Staff & Kitchen Dashboard (`/staff.html`)
 - **Secure authentication** using named staff accounts (`scrypt`-hashed passwords + SHA-256-hashed `HttpOnly; SameSite=Lax` expiring server-side sessions), **6-digit Email/SMS OTP admin login** (with optional 2FA toggle after password sign-in), or optional quick kiosk PIN sign-in.
 - **Role-based access control (RBAC)** enforced server-side across four roles: `admin`, `manager`, `kitchen`, and `waiter`.
 - **Live Kanban order board** (`New`, `Accepted`, `Preparing`, `Ready`, `Served`) with accept, start prep, mark ready, mark served, settle payment (`Cash`, `UPI`, `Card`, `Other`), reject/cancel with reason modal, sound alert toggle, and live connection indicator.
@@ -91,6 +98,7 @@ chmod +x run_mac_linux.sh
 - **Public website:** `http://127.0.0.1:5000/`
 - **Customer QR menu:** `http://127.0.0.1:5000/menu.html?table=7`
 - **Staff & Admin dashboard:** `http://127.0.0.1:5000/staff.html`
+- **Kitchen Display (KDS):** `http://127.0.0.1:5000/kitchen.html`
 
 > On first launch with an empty `staff_users` table, if `ADMIN_PASSWORD` is not set, a strong random password is generated and **printed once in the terminal**. Change it immediately after signing in.
 
@@ -169,6 +177,7 @@ Copy `.env.example` to `.env` for local configuration:
 
 **Staff & Admin (Session Cookie, Bearer Token, or `X-Staff-Pin`)**
 - Orders: `GET /api/orders`, `PATCH /api/orders/<id>`, `GET /api/orders/history`, `GET /api/orders/export.csv`
+- Kitchen KDS: `GET /api/kitchen/state` (open tickets, all-day dish batching, overdue count, completed today, avg prep time)
 - Calls: `GET /api/calls`, `PATCH /api/calls/<id>`, `DELETE /api/calls/<id>`
 - Tables & QR: `GET /api/tables`, `POST /api/tables`, `PATCH /api/tables/<id>`, `DELETE /api/tables/<id>`, `POST /api/tables/<id>/rotate-qr`, `GET /api/tables/<id>/qr.svg`
 - Menu & Categories: `GET /api/menu/manage`, `POST /api/menu`, `PATCH /api/menu/<id>`, `DELETE /api/menu/<id>`, `POST /api/uploads/menu-image`, `GET /api/categories/manage`, `POST /api/categories`, `PATCH /api/categories/<id>`, `DELETE /api/categories/<id>`

@@ -162,6 +162,35 @@ def csv_safe(val):
     return s
 
 
+def estimate_order_prep_min(prep_times):
+    """Estimate total order preparation time in minutes from dish prep times."""
+    valid = [max(1, min(180, to_int(p, 15) or 15)) for p in prep_times]
+    if not valid:
+        return 15
+    base = max(valid)
+    extra_dishes = max(0, len(valid) - 1)
+    # Parallel kitchen prep buffer: +2 min per extra distinct dish (capped at +14 min)
+    buffer_min = min(14, extra_dishes * 2)
+    return max(1, min(180, base + buffer_min))
+
+
+def enrich_order_prep(order):
+    if not order:
+        return order
+    est = to_int(order.get("estimated_prep_min"), 15) or 15
+    order["estimated_prep_min"] = est
+    start_iso = order.get("accepted_at") or order.get("created")
+    if start_iso and order.get("status") in ("New", "Accepted", "Preparing"):
+        try:
+            start_dt = datetime.fromisoformat(start_iso)
+            order["expected_ready_at"] = (start_dt + timedelta(minutes=est)).isoformat(timespec="seconds")
+        except ValueError:
+            order["expected_ready_at"] = None
+    else:
+        order["expected_ready_at"] = None
+    return order
+
+
 def attach_order_items(orders):
     if not orders:
         return orders
@@ -176,6 +205,7 @@ def attach_order_items(orders):
         by_order.setdefault(it["order_id"], []).append(it)
     for o in orders:
         o["items"] = by_order.get(o["id"], [])
+        enrich_order_prep(o)
     return orders
 
 
@@ -528,14 +558,14 @@ def create_order():
     picked = []
     for item_id, info in merged.items():
         row = query_one(
-            "SELECT id, name, price, available FROM menu_items WHERE id = ?",
+            "SELECT id, name, price, available, prep_time_min FROM menu_items WHERE id = ?",
             (item_id,),
         )
         if not row or not row["available"]:
             return jsonify(error="One or more selected dishes are currently sold out. Please refresh the menu."), 400
-        picked.append((row["id"], row["name"], info["qty"], row["price"], info["note"]))
+        picked.append((row["id"], row["name"], info["qty"], row["price"], info["note"], row["prep_time_min"] or 15))
 
-    subtotal = sum(qty * price for _, _, qty, price, _ in picked)
+    subtotal = sum(qty * price for _, _, qty, price, _, _ in picked)
     if is_delivery:
         min_order = max(0, to_int(settings.get("delivery_min_order"), 150) or 0)
         if min_order > 0 and subtotal < min_order:
@@ -543,6 +573,7 @@ def create_order():
             return jsonify(error=f"Minimum order value for delivery is {sym}{min_order}."), 400
 
     totals = calc_totals(subtotal, settings, order_type=order_type)
+    estimated_prep_min = estimate_order_prep_min([p[5] for p in picked])
 
     prefix = re.sub(r"[^A-Z0-9]", "", (settings.get("order_prefix") or "TP").upper())[:4] or "TP"
     code = f"{prefix}-{secrets.token_hex(4).upper()}"
@@ -558,8 +589,8 @@ def create_order():
             gps_lat, gps_lng, gps_accuracy, gps_distance_m, gps_verified,
             notes, status,
             subtotal, tax_rate, tax_amount, service_charge, discount_amount, delivery_fee, total,
-            payment_status, created, updated_at
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?, 'New', ?,?,?,?, 0, ?, ?, 'Unpaid', ?, ?)
+            estimated_prep_min, payment_status, created, updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?, 'New', ?,?,?,?, 0, ?, ?, ?, 'Unpaid', ?, ?)
         """,
         (
             code,
@@ -581,6 +612,7 @@ def create_order():
             totals["service_charge"],
             totals["delivery_fee"],
             totals["total"],
+            estimated_prep_min,
             ts,
             ts,
         ),
@@ -588,7 +620,7 @@ def create_order():
     order_id = cur.lastrowid
     conn.executemany(
         "INSERT INTO order_items(order_id, menu_item_id, item_name, qty, price, item_notes) VALUES(?,?,?,?,?,?)",
-        [(order_id, mid, name, qty, price, inote) for mid, name, qty, price, inote in picked],
+        [(order_id, mid, name, qty, price, inote) for mid, name, qty, price, inote, _ in picked],
     )
     if tbl and tbl["status"] == "Available":
         conn.execute(
@@ -607,6 +639,7 @@ def create_order():
         address=delivery_address,
     )
 
+    expected_ready_at = (datetime.fromisoformat(ts) + timedelta(minutes=estimated_prep_min)).isoformat(timespec="seconds")
     return jsonify(
         order_code=code,
         order_type=order_type,
@@ -614,6 +647,8 @@ def create_order():
         status="New",
         gps_verified=gps_res["verified"],
         gps_distance_m=gps_res["distance_m"],
+        estimated_prep_min=estimated_prep_min,
+        expected_ready_at=expected_ready_at,
         **totals,
         created=ts,
     ), 201
@@ -631,8 +666,9 @@ def track_order(code):
                gps_verified, gps_distance_m,
                notes, status,
                subtotal, tax_rate, tax_amount, service_charge, delivery_fee, total,
+               estimated_prep_min, actual_prep_min,
                payment_status, payment_method, rejection_reason,
-               created, updated_at, accepted_at, completed_at
+               created, updated_at, accepted_at, ready_at, completed_at
         FROM orders WHERE code = ?
         """,
         (norm_code,),
@@ -1163,6 +1199,8 @@ def export_orders_csv():
             "Service Charge",
             "Delivery Fee",
             "Total",
+            "Est. Prep (min)",
+            "Actual Prep (min)",
             "GPS Verified",
             "GPS Distance (m)",
             "Payment Status",
@@ -1190,6 +1228,8 @@ def export_orders_csv():
                 o["service_charge"],
                 o.get("delivery_fee", 0),
                 o["total"],
+                o.get("estimated_prep_min", ""),
+                o.get("actual_prep_min") if o.get("actual_prep_min") is not None else "",
                 "Yes" if o.get("gps_verified") else "No",
                 o.get("gps_distance_m") if o.get("gps_distance_m") is not None else "",
                 csv_safe(o["payment_status"]),
@@ -1216,12 +1256,37 @@ def update_order(order_id):
         return jsonify(error="Order not found."), 404
 
     data = json_body()
-    new_status = clean_text(data.get("status"), 24)
+    role = g.staff["role"]
+    current_status = order["status"]
+
+    # Optional standalone or combined prep-time update (kitchen / manager / admin)
+    new_prep_min = None
+    if "estimated_prep_min" in data and data.get("estimated_prep_min") is not None:
+        if role == "waiter":
+            return jsonify(error="Kitchen, manager, or admin role is required to adjust preparation time."), 403
+        parsed_prep = to_int(data.get("estimated_prep_min"))
+        if parsed_prep is None or not (1 <= parsed_prep <= 180):
+            return jsonify(error="Preparation time must be between 1 and 180 minutes."), 400
+        new_prep_min = parsed_prep
+
+    raw_status = clean_text(data.get("status"), 24)
+    new_status = raw_status or current_status
     if new_status not in ORDER_STATUSES:
         return jsonify(error="Invalid order status."), 400
 
+    # Pure prep-time update without changing status
+    if not raw_status and new_prep_min is not None:
+        ts = now_iso()
+        execute(
+            "UPDATE orders SET estimated_prep_min = ?, updated_at = ? WHERE id = ?",
+            (new_prep_min, ts, order_id),
+        )
+        log_audit("order_prep_time", "orders", order["code"], f"Prep time {order.get('estimated_prep_min')}m -> {new_prep_min}m")
+        updated = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
+        attach_order_items([updated])
+        return jsonify(updated)
+
     # Role-specific workflow guards
-    role = g.staff["role"]
     if role == "waiter" and new_status in ("Preparing", "Ready"):
         return jsonify(error="Kitchen, manager, or admin role is required to mark orders preparing or ready."), 403
     if role == "kitchen" and new_status in ("Served", "Out for Delivery", "Delivered", "Paid"):
@@ -1233,7 +1298,6 @@ def update_order(order_id):
     if order_type == "dine_in" and new_status in ("Out for Delivery", "Delivered"):
         return jsonify(error="Delivery statuses apply only to delivery orders."), 400
 
-    current_status = order["status"]
     if new_status != current_status:
         allowed = ALLOWED_STATUS_TRANSITIONS.get(current_status, set())
         if new_status not in allowed:
@@ -1250,10 +1314,22 @@ def update_order(order_id):
     ts = now_iso()
     payment_status = order["payment_status"]
     accepted_at = order["accepted_at"]
+    ready_at = order.get("ready_at")
+    actual_prep_min = order.get("actual_prep_min")
     completed_at = order["completed_at"]
+    est_prep_min = new_prep_min if new_prep_min is not None else (order.get("estimated_prep_min") or 15)
 
     if new_status in ("Accepted", "Preparing") and not accepted_at:
         accepted_at = ts
+    if new_status == "Ready" and not ready_at:
+        ready_at = ts
+        start_ref = accepted_at or order.get("created")
+        if start_ref:
+            try:
+                mins = (datetime.fromisoformat(ts) - datetime.fromisoformat(start_ref)).total_seconds() / 60.0
+                actual_prep_min = max(1, int(round(mins)))
+            except ValueError:
+                actual_prep_min = None
     if new_status == "Paid":
         payment_status = "Paid"
         completed_at = ts
@@ -1267,6 +1343,7 @@ def update_order(order_id):
         UPDATE orders
         SET status = ?, payment_status = ?, payment_method = ?,
             rejection_reason = CASE WHEN ? != '' THEN ? ELSE rejection_reason END,
+            estimated_prep_min = ?, ready_at = ?, actual_prep_min = ?,
             handled_by = ?, updated_at = ?, accepted_at = ?, completed_at = ?
         WHERE id = ?
         """,
@@ -1276,6 +1353,9 @@ def update_order(order_id):
             payment_method or order["payment_method"],
             reason,
             reason,
+            est_prep_min,
+            ready_at,
+            actual_prep_min,
             g.staff["display_name"],
             ts,
             accepted_at,
@@ -1306,6 +1386,96 @@ def update_order(order_id):
     updated = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
     attach_order_items([updated])
     return jsonify(updated)
+
+
+# ---------------------------------------------------------------------------
+# Kitchen Display System (KDS) API
+# ---------------------------------------------------------------------------
+@app.get("/api/kitchen/state")
+@require_auth
+def kitchen_state():
+    day_start = _parse_local_day_start_utc(0)
+    placeholders = ",".join("?" for _ in OPEN_ORDER_STATUSES)
+    open_orders = attach_order_items(
+        query_all(
+            f"SELECT * FROM orders WHERE status IN ({placeholders}) ORDER BY id ASC",
+            OPEN_ORDER_STATUSES,
+        )
+    )
+    completed_today = attach_order_items(
+        query_all(
+            """
+            SELECT * FROM orders
+            WHERE created >= ? AND status IN ('Ready', 'Served', 'Out for Delivery', 'Delivered', 'Paid', 'Rejected', 'Cancelled')
+            ORDER BY COALESCE(ready_at, completed_at, updated_at, created) DESC
+            LIMIT 30
+            """,
+            (day_start,),
+        )
+    )
+
+    now_dt = datetime.now(timezone.utc)
+    active_cooking = [o for o in open_orders if o["status"] in ("New", "Accepted", "Preparing")]
+    overdue_count = 0
+    for o in active_cooking:
+        exp = o.get("expected_ready_at")
+        if exp:
+            try:
+                if datetime.fromisoformat(exp) < now_dt:
+                    overdue_count += 1
+            except ValueError:
+                pass
+
+    # Aggregate All-Day dish batch summary across active cooking orders
+    batch = {}
+    items_to_cook = 0
+    for o in active_cooking:
+        ref_label = "DEL" if o.get("order_type") == "delivery" else f"T{o['table_no']}"
+        for it in o.get("items", []):
+            name = it["item_name"]
+            qty = int(it["qty"] or 0)
+            items_to_cook += qty
+            entry = batch.setdefault(
+                name,
+                {"name": name, "qty": 0, "tickets": [], "notes": []},
+            )
+            entry["qty"] += qty
+            entry["tickets"].append({"label": ref_label, "qty": qty, "code": o["code"], "status": o["status"]})
+            if it.get("item_notes"):
+                entry["notes"].append(f"{ref_label}: {it['item_notes']}")
+
+    all_day = sorted(batch.values(), key=lambda x: (-x["qty"], x["name"].lower()))
+
+    prep_row = query_one(
+        """
+        SELECT AVG(actual_prep_min) AS avg_prep,
+               COUNT(CASE WHEN status IN ('Ready', 'Served', 'Out for Delivery', 'Delivered', 'Paid') THEN 1 END) AS completed_cnt
+        FROM orders
+        WHERE created >= ?
+        """,
+        (day_start,),
+    )
+    avg_prep_today = int(round(prep_row["avg_prep"])) if prep_row and prep_row["avg_prep"] is not None else None
+    settings = get_settings()
+
+    return jsonify(
+        restaurant_name=settings.get("restaurant_name", "Kesari Cafe"),
+        currency_symbol=settings.get("currency_symbol", "₹"),
+        server_time=now_iso(),
+        open_orders=open_orders,
+        completed_today=completed_today,
+        all_day=all_day,
+        stats={
+            "new_count": sum(1 for o in open_orders if o["status"] == "New"),
+            "accepted_count": sum(1 for o in open_orders if o["status"] == "Accepted"),
+            "preparing_count": sum(1 for o in open_orders if o["status"] == "Preparing"),
+            "ready_count": sum(1 for o in open_orders if o["status"] == "Ready"),
+            "overdue_count": overdue_count,
+            "items_to_cook": items_to_cook,
+            "avg_prep_today": avg_prep_today,
+            "completed_count": int(prep_row["completed_cnt"] or 0) if prep_row else 0,
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1888,13 +2058,15 @@ def admin_analytics():
             COALESCE(SUM(CASE WHEN status = 'Paid' THEN 1 ELSE 0 END), 0) AS paid_orders,
             COALESCE(SUM(CASE WHEN status IN ('Rejected', 'Cancelled') THEN 1 ELSE 0 END), 0) AS cancelled_orders,
             COALESCE(SUM(CASE WHEN status = 'Paid' THEN total ELSE 0 END), 0) AS revenue,
-            COALESCE(SUM(CASE WHEN status = 'Paid' THEN tax_amount ELSE 0 END), 0) AS tax_collected
+            COALESCE(SUM(CASE WHEN status = 'Paid' THEN tax_amount ELSE 0 END), 0) AS tax_collected,
+            AVG(CASE WHEN actual_prep_min IS NOT NULL THEN actual_prep_min END) AS avg_prep_min
         FROM orders
         WHERE created >= ?
         """,
         (start_iso,),
     )
     overview["avg_order_value"] = int(round(overview["revenue"] / overview["paid_orders"])) if overview["paid_orders"] else 0
+    overview["avg_prep_min"] = int(round(overview["avg_prep_min"])) if overview.get("avg_prep_min") is not None else None
 
     # Daily revenue series
     daily_rows = query_all(
@@ -2270,6 +2442,8 @@ print("-------------------------------------------------------", flush=True)
 print(f"TablePilot Pro running on http://{HOST}:{PORT}", flush=True)
 print(f"  Public site:      http://{HOST}:{PORT}/", flush=True)
 print(f"  Customer QR menu: http://{HOST}:{PORT}/menu.html?table=7", flush=True)
+print(f"  Delivery menu:    http://{HOST}:{PORT}/menu.html?mode=delivery", flush=True)
+print(f"  Kitchen KDS:      http://{HOST}:{PORT}/kitchen.html", flush=True)
 print(f"  Staff dashboard:  http://{HOST}:{PORT}/staff.html", flush=True)
 if generated_pw:
     print(f"  Initial Admin:    username='admin'  password='{generated_pw}'", flush=True)

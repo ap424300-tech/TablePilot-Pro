@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#0d1422">
+  <title>Kitchen Display (KDS) — TablePilot Pro</title>
+  <link rel="stylesheet" href="/styles/tokens.css">
+  <link rel="stylesheet" href="/styles/kitchen.css">
+</head>
+<body class="kds-body">
+  <!-- Compact KDS Sign-in View -->
+  <main class="kds-login-shell" id="kdsLoginView" hidden>
+    <section class="kds-login-card">
+      <div class="kds-brand">
+        <span class="brand-mark">tp</span>
+        <div>
+          <h1>Kitchen Display (KDS)</h1>
+          <small>Sign in with kitchen, manager, or admin credentials</small>
+        </div>
+      </div>
+
+      <div class="kds-login-tabs" role="tablist">
+        <button type="button" class="kds-ltab active" data-kds-lmode="account">Password</button>
+        <button type="button" class="kds-ltab" data-kds-lmode="pin">Quick PIN</button>
+      </div>
+
+      <form id="kdsAccountForm">
+        <div class="field">
+          <label for="kdsUser">Username or Email</label>
+          <input class="input kds-input" id="kdsUser" name="username" autocomplete="username" placeholder="chef or Ayush15" required>
+        </div>
+        <div class="field">
+          <label for="kdsPass">Password</label>
+          <input class="input kds-input" id="kdsPass" name="password" type="password" autocomplete="current-password" placeholder="Enter password" required>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">Open Kitchen Display</button>
+      </form>
+
+      <form id="kdsPinForm" hidden>
+        <div class="field">
+          <label for="kdsPin">Kitchen / Staff PIN</label>
+          <input class="input kds-input" id="kdsPin" name="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Enter PIN" required>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">Unlock KDS</button>
+      </form>
+
+      <div id="kdsLoginErr" class="kds-err" hidden></div>
+
+      <p class="kds-login-foot">
+        <a href="/staff.html">← Staff Portal</a> · <a href="/">Public Website</a>
+      </p>
+    </section>
+  </main>
+
+  <!-- Live Kitchen Display System -->
+  <div class="kds-app" id="kdsApp" hidden>
+    <header class="kds-topbar">
+      <div class="kds-top-left">
+        <span class="brand-mark" style="width:36px;height:36px;font-size:14px">tp</span>
+        <div>
+          <strong id="kdsRestName">Kesari Cafe</strong>
+          <small>Kitchen Display System</small>
+        </div>
+        <span class="kds-clock" id="kdsClock">--:--:--</span>
+        <span class="kds-live" id="kdsLive"><span class="kds-dot"></span><span>Live</span></span>
+      </div>
+
+      <div class="kds-top-right">
+        <button type="button" class="kds-btn" id="kdsSoundBtn" title="Toggle audio chime (M)">🔔 Sound on</button>
+        <button type="button" class="kds-btn" id="kdsTestSoundBtn" title="Test chime">▶ Test</button>
+        <button type="button" class="kds-btn" id="kdsRefreshBtn" title="Refresh now (R)">↻ Refresh</button>
+        <button type="button" class="kds-btn" id="kdsFullBtn" title="Toggle fullscreen (F)">⛶ Fullscreen</button>
+        <a class="kds-btn" href="/staff.html">Staff Portal ↗</a>
+        <button type="button" class="kds-btn danger" id="kdsLogoutBtn">Logout</button>
+      </div>
+    </header>
+
+    <!-- Live KPI Strip -->
+    <section class="kds-stats" id="kdsStats" aria-label="Kitchen summary"></section>
+
+    <!-- View Switcher & Ticket Filters -->
+    <nav class="kds-toolbar" aria-label="Kitchen views and filters">
+      <div class="kds-views" role="tablist">
+        <button type="button" class="kds-vtab active" data-kds-view="tickets">1 · Active Tickets</button>
+        <button type="button" class="kds-vtab" data-kds-view="allday">2 · All-Day Batch</button>
+        <button type="button" class="kds-vtab" data-kds-view="stock">3 · Quick 86 / Stock</button>
+        <button type="button" class="kds-vtab" data-kds-view="completed">4 · Completed Today</button>
+      </div>
+      <div class="kds-filters" id="kdsTicketFilters">
+        <button type="button" class="kds-fpill active" data-kds-filter="all">All</button>
+        <button type="button" class="kds-fpill" data-kds-filter="new">New</button>
+        <button type="button" class="kds-fpill" data-kds-filter="preparing">Preparing</button>
+        <button type="button" class="kds-fpill" data-kds-filter="ready">Ready</button>
+        <button type="button" class="kds-fpill" data-kds-filter="dine_in">Dine-in</button>
+        <button type="button" class="kds-fpill" data-kds-filter="delivery">Delivery</button>
+        <button type="button" class="kds-fpill urgent" data-kds-filter="overdue">Overdue</button>
+      </div>
+    </nav>
+
+    <main class="kds-main">
+      <!-- View 1: Ticket Grid -->
+      <section id="kdsView-tickets">
+        <div class="kds-grid" id="kdsTicketGrid"></div>
+      </section>
+
+      <!-- View 2: All-Day Prep Batching Summary -->
+      <section id="kdsView-allday" hidden>
+        <div class="kds-section-head">
+          <h2>All-Day Dish Counts</h2>
+          <span>Aggregated totals across New, Accepted, and Preparing tickets</span>
+        </div>
+        <div class="kds-allday-grid" id="kdsAllDayGrid"></div>
+      </section>
+
+      <!-- View 3: Quick 86 / Stock Control -->
+      <section id="kdsView-stock" hidden>
+        <div class="kds-stock-bar">
+          <input class="input kds-input" id="kdsStockSearch" type="search" placeholder="Search dish to mark sold out (86) or restock…">
+          <select class="select kds-input" id="kdsStockCat" style="width:auto;min-width:170px">
+            <option value="All">All categories</option>
+          </select>
+        </div>
+        <div class="kds-stock-grid" id="kdsStockGrid"></div>
+      </section>
+
+      <!-- View 4: Completed Today (Recall) -->
+      <section id="kdsView-completed" hidden>
+        <div class="kds-section-head">
+          <h2>Recently Completed Today</h2>
+          <span>Ready, served, dispatched, delivered, paid, and rejected tickets</span>
+        </div>
+        <div class="kds-completed-list" id="kdsCompletedList"></div>
+      </section>
+    </main>
+
+    <footer class="kds-footer">
+      <span>Signed in as <strong id="kdsUserLabel">Kitchen</strong> (<span id="kdsRoleLabel">kitchen</span>)</span>
+      <span>Shortcuts: <b>1–4</b> Views · <b>R</b> Refresh · <b>M</b> Sound · <b>F</b> Fullscreen</span>
+    </footer>
+  </div>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/kitchen.js"></script>
+</body>
+</html>

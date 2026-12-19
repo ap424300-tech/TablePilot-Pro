@@ -309,6 +309,43 @@ function fmtDist(m) {
   return Number(m) >= 1000 ? `${(Number(m) / 1000).toFixed(1)}km` : `${Math.round(Number(m))}m`;
 }
 
+function ticketPrepHtml(o) {
+  const est = Number(o.estimated_prep_min || 15);
+  const active = o.status === "New" || o.status === "Accepted" || o.status === "Preparing";
+  const canEdit = can("admin", "manager", "kitchen") && active;
+
+  if (!active) {
+    if (o.actual_prep_min) {
+      return `<div class="ticket-prep-row done"><span>✓ Prepared in ${o.actual_prep_min}m <small style="font-weight:600;opacity:.8">(est. ${est}m)</small></span></div>`;
+    }
+    return `<div class="ticket-prep-row done"><span>⏱ Est. ${est}m</span></div>`;
+  }
+
+  let refMs = o.expected_ready_at ? new Date(o.expected_ready_at).getTime() : NaN;
+  if (Number.isNaN(refMs)) {
+    const startMs = new Date(o.accepted_at || o.created).getTime();
+    if (!Number.isNaN(startMs)) refMs = startMs + est * 60000;
+  }
+  const diffMin = Number.isNaN(refMs) ? est : Math.ceil((refMs - Date.now()) / 60000);
+  const late = diffMin <= 0;
+  const label = late
+    ? `⏱ Overdue +${Math.max(1, Math.abs(diffMin))}m (est. ${est}m)`
+    : `⏱ ${diffMin}m left (est. ${est}m)`;
+  return `
+    <div class="ticket-prep-row ${late ? "late" : ""}">
+      <span>${label}</span>
+      ${
+        canEdit
+          ? `<span class="prep-adjust-btns">
+              <button type="button" data-prep-adj="${o.id}:${Math.max(1, est - 5)}" title="Decrease prep time by 5m">−5m</button>
+              <button type="button" data-prep-adj="${o.id}:${Math.min(180, est + 5)}" title="Increase prep time by 5m">+5m</button>
+            </span>`
+          : ""
+      }
+    </div>
+  `;
+}
+
 function renderKanban(orders) {
   $("#kanbanBoard").innerHTML = KANBAN_COLS.map((col) => {
     const colOrders = orders.filter((o) => col.statuses.includes(o.status));
@@ -350,6 +387,7 @@ function renderKanban(orders) {
                 <ul class="ticket-items">
                   ${o.items.map((it) => `<li><b>${it.qty}×</b> ${esc(it.item_name)}${it.item_notes ? ` <em style="color:var(--warning)">(${esc(it.item_notes)})</em>` : ""}</li>`).join("")}
                 </ul>
+                ${ticketPrepHtml(o)}
                 ${o.notes ? `<div class="ticket-note">Note: ${esc(o.notes)}</div>` : ""}
                 <div class="ticket-total">
                   <span>${money(o.total)}${isDel && o.delivery_fee ? ` <small style="font-weight:500;color:var(--ink-muted)">(incl. ${money(o.delivery_fee)} del.)</small>` : ""}</span>
@@ -937,12 +975,15 @@ async function loadHistory() {
   }
   $("#historyTable").innerHTML = `
     <table class="data-table">
-      <thead><tr><th>Code</th><th>Type / Location</th><th>Items</th><th>Total</th><th>GPS</th><th>Status</th><th>Payment</th><th>Created</th><th>Handled by</th></tr></thead>
+      <thead><tr><th>Code</th><th>Type / Location</th><th>Items</th><th>Prep Time</th><th>Total</th><th>GPS</th><th>Status</th><th>Payment</th><th>Created</th><th>Handled by</th></tr></thead>
       <tbody>
         ${rows
           .map((o) => {
             const isDel = o.order_type === "delivery";
             const stShort = String(o.status || "").split(" ")[0];
+            const prepCell = o.actual_prep_min
+              ? `<strong>${o.actual_prep_min}m</strong><div style="font-size:11px;color:var(--ink-muted)">est. ${o.estimated_prep_min || 15}m</div>`
+              : `~${o.estimated_prep_min || 15}m`;
             return `
           <tr>
             <td><strong>${esc(o.code)}</strong></td>
@@ -951,6 +992,7 @@ async function loadHistory() {
               <div style="font-size:12px;color:var(--ink-soft);margin-top:2px">${isDel ? esc(o.customer_phone || o.customer_name || "—") : "Table " + o.table_no}</div>
             </td>
             <td style="max-width:260px;font-size:12.5px">${o.items.map((it) => `${it.qty}× ${esc(it.item_name)}`).join(", ")}</td>
+            <td style="white-space:nowrap">${prepCell}</td>
             <td><strong>${money(o.total)}</strong>${isDel && o.delivery_fee ? `<div style="font-size:11px;color:var(--ink-muted)">+${money(o.delivery_fee)} fee</div>` : ""}</td>
             <td>${o.gps_verified ? `<span class="ticket-gps-pill">✓ ${esc(fmtDist(o.gps_distance_m))}</span>` : `<span style="font-size:12px;color:var(--ink-muted)">—</span>`}</td>
             <td><span class="status-pill st-${esc(stShort)}">${esc(o.status)}</span></td>
@@ -976,6 +1018,7 @@ async function loadAnalytics() {
     <div class="kpi-card"><div class="kpi-label">Paid Revenue</div><div class="kpi-value">${money(ov.revenue)}</div><div class="kpi-sub">Last ${data.days} days</div></div>
     <div class="kpi-card"><div class="kpi-label">Total Orders</div><div class="kpi-value">${ov.total_orders}</div><div class="kpi-sub">${ov.paid_orders} paid · ${ov.cancelled_orders} cancelled</div></div>
     <div class="kpi-card"><div class="kpi-label">Avg. Order Value</div><div class="kpi-value">${money(ov.avg_order_value)}</div><div class="kpi-sub">Per settled bill</div></div>
+    <div class="kpi-card"><div class="kpi-label">Avg. Prep Time</div><div class="kpi-value">${ov.avg_prep_min !== null && ov.avg_prep_min !== undefined ? ov.avg_prep_min + " min" : "—"}</div><div class="kpi-sub">Orders marked Ready</div></div>
     <div class="kpi-card"><div class="kpi-label">Tax Collected</div><div class="kpi-value">${money(ov.tax_collected)}</div><div class="kpi-sub">GST on settled orders</div></div>
   `;
 
@@ -1542,6 +1585,14 @@ document.addEventListener("click", async (e) => {
     }
     const oPay = e.target.closest("[data-order-pay]");
     if (oPay) return openPayModal(Number(oPay.dataset.orderPay));
+
+    const prepAdj = e.target.closest("[data-prep-adj]");
+    if (prepAdj) {
+      const [id, mins] = prepAdj.dataset.prepAdj.split(":");
+      await api(`/api/orders/${id}`, "PATCH", { estimated_prep_min: Number(mins) });
+      toast(`Prep time updated to ${mins} min.`, "info");
+      return pollCore();
+    }
 
     const cAck = e.target.closest("[data-call-ack]");
     if (cAck) {

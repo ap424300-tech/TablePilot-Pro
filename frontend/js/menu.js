@@ -620,6 +620,42 @@ function calcBill(subtotal) {
   };
 }
 
+function estimateCartPrepMin(lines) {
+  if (!lines || !lines.length) return 0;
+  const times = lines.map((l) => Math.max(1, Number(l.item.prep_time_min || 15)));
+  const base = Math.max(...times);
+  const buffer = Math.min(14, Math.max(0, times.length - 1) * 2);
+  return Math.min(180, base + buffer);
+}
+
+function formatPrepBadge(o) {
+  const est = Number(o.estimated_prep_min || 15);
+  const active = o.status === "New" || o.status === "Accepted" || o.status === "Preparing";
+  const cancelled = o.status === "Rejected" || o.status === "Cancelled";
+  if (cancelled) return "";
+  if (!active) {
+    if (o.actual_prep_min) {
+      return `<span class="prep-pill done">✓ Prepared in ${o.actual_prep_min} min</span>`;
+    }
+    return `<span class="prep-pill done">⏱ Est. ${est} min</span>`;
+  }
+  const refIso = o.expected_ready_at || null;
+  let refMs = refIso ? new Date(refIso).getTime() : NaN;
+  if (Number.isNaN(refMs)) {
+    const startMs = new Date(o.accepted_at || o.created).getTime();
+    if (!Number.isNaN(startMs)) refMs = startMs + est * 60000;
+  }
+  if (Number.isNaN(refMs)) {
+    return `<span class="prep-pill">⏱ Prep ~${est} min</span>`;
+  }
+  const diffMin = Math.ceil((refMs - Date.now()) / 60000);
+  if (diffMin > 0) {
+    return `<span class="prep-pill">⏱ ~${diffMin} min left <small style="opacity:.75">(est. ${est}m)</small></span>`;
+  }
+  const lateBy = Math.max(1, Math.abs(diffMin));
+  return `<span class="prep-pill late">⏱ Finishing soon (+${lateBy}m)</span>`;
+}
+
 function renderCart() {
   const lines = [];
   let itemCount = 0;
@@ -682,6 +718,7 @@ function renderCart() {
     nudgeEl.hidden = true;
   }
 
+  const estPrepMin = estimateCartPrepMin(lines);
   $("#cartBill").innerHTML = `
     <div class="bill-row"><span>Subtotal</span><span>${money(bill.subtotal)}</span></div>
     ${bill.gstRate > 0 ? `<div class="bill-row"><span>GST (${bill.gstRate}%)</span><span>${money(bill.tax)}</span></div>` : ""}
@@ -691,6 +728,7 @@ function renderCart() {
         ? `<div class="bill-row"><span>Delivery fee</span><span>${bill.deliveryFee === 0 && bill.subtotal > 0 ? `<strong style="color:var(--success)">FREE</strong>` : money(bill.deliveryFee)}</span></div>`
         : ""
     }
+    ${estPrepMin > 0 ? `<div class="bill-row"><span>Est. prep time</span><strong style="color:var(--info)">~${estPrepMin} min</strong></div>` : ""}
     <div class="bill-row bill-total"><span>Total</span><span>${money(bill.total)}</span></div>
   `;
 
@@ -747,6 +785,7 @@ async function refreshTrackedOrders() {
             <span class="track-code" style="margin-left:6px">${esc(o.code)}</span>
             <span style="font-size:12.5px;color:var(--ink-muted);margin-left:8px">${isDel ? "Home delivery" : "Table " + o.table_no} · ${money(o.total)} · ${formatTimeAgo(o.created)}</span>
             ${o.gps_verified ? `<span class="badge badge-veg" style="margin-left:6px">GPS ✓</span>` : ""}
+            ${formatPrepBadge(o)}
           </div>
           <div style="display:flex;align-items:center;gap:8px">
             <span class="status-badge status-${esc(stCls)}">${esc(o.status)}</span>
@@ -949,9 +988,9 @@ async function placeOrder() {
     if (!isDelivery) $("#customerName").value = "";
     $("#cartCard").classList.remove("mobile-open");
     toast(
-      isDelivery ? `Delivery order ${res.order_code} placed!` : `Order ${res.order_code} placed!`,
+      `${isDelivery ? "Delivery order" : "Order"} ${res.order_code} placed! Est. prep ~${res.estimated_prep_min || 15} min.`,
       "success",
-      4500
+      5000
     );
     await refreshAll();
     scrollTo({ top: 0, behavior: "smooth" });

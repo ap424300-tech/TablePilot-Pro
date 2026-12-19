@@ -1,0 +1,768 @@
+/* Dedicated High-Contrast Dark Kitchen Display System (KDS) */
+.kds-body {
+  background: #0d1422;
+  color: #edf2f9;
+  min-height: 100vh;
+}
+
+.kds-login-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: radial-gradient(circle at top right, #1f2d47 0%, #0d1422 65%);
+}
+
+.kds-login-card {
+  width: min(420px, 100%);
+  background: #151f33;
+  border: 1px solid #263552;
+  border-radius: 20px;
+  padding: 28px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+
+.kds-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.kds-brand h1 {
+  margin: 0;
+  font-size: 21px;
+  color: #fff;
+}
+
+.kds-brand small {
+  color: #9bb0cb;
+  font-size: 12.5px;
+}
+
+.kds-login-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  background: #0e1626;
+  padding: 4px;
+  border-radius: 10px;
+  margin-bottom: 16px;
+}
+
+.kds-ltab {
+  border: 0;
+  background: transparent;
+  color: #9bb0cb;
+  font-weight: 700;
+  font-size: 13.5px;
+  padding: 8px;
+  border-radius: 8px;
+}
+
+.kds-ltab.active {
+  background: #233351;
+  color: #fff;
+}
+
+.kds-input {
+  background: #0e1626 !important;
+  border-color: #2c3e61 !important;
+  color: #fff !important;
+}
+
+.kds-input::placeholder {
+  color: #6b7f9d;
+}
+
+.kds-login-card .field label {
+  color: #b7c6dc;
+}
+
+.kds-err {
+  margin-top: 12px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid #dc2626;
+  color: #fca5a5;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.kds-login-foot {
+  margin: 16px 0 0;
+  text-align: center;
+  font-size: 12.5px;
+  color: #8ea3c2;
+}
+
+.kds-login-foot a {
+  color: #ff9f5e;
+  font-weight: 600;
+}
+
+/* Main KDS Layout */
+.kds-app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.kds-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: #111a2c;
+  border-bottom: 1px solid #24334f;
+  padding: 10px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.kds-top-left,
+.kds-top-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kds-top-left strong {
+  display: block;
+  font-size: 15.5px;
+  color: #fff;
+  line-height: 1.15;
+}
+
+.kds-top-left small {
+  color: #8ea3c2;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.kds-clock {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 18px;
+  font-weight: 800;
+  color: #fff;
+  background: #1b2842;
+  border: 1px solid #2c3e61;
+  padding: 5px 12px;
+  border-radius: 10px;
+  letter-spacing: 0.04em;
+}
+
+.kds-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+
+.kds-live.offline {
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+}
+
+.kds-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.kds-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #2c3e61;
+  background: #1a2740;
+  color: #e6eef9;
+  border-radius: 9px;
+  padding: 7px 12px;
+  font-size: 12.5px;
+  font-weight: 700;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.kds-btn:hover {
+  background: #243556;
+  border-color: #3f5785;
+}
+
+.kds-btn.danger {
+  background: rgba(220, 38, 38, 0.18);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+}
+
+/* KPI Strip */
+.kds-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+  padding: 12px 18px 4px;
+}
+
+.kds-stat {
+  background: #141e31;
+  border: 1px solid #24334f;
+  border-radius: 12px;
+  padding: 10px 14px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kds-stat span {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #8ea3c2;
+}
+
+.kds-stat strong {
+  font-size: 24px;
+  font-weight: 800;
+  color: #fff;
+}
+
+.kds-stat.warn strong { color: #fbbf24; }
+.kds-stat.ok strong { color: #34d399; }
+.kds-stat.info strong { color: #60a5fa; }
+.kds-stat.alert {
+  background: rgba(220, 38, 38, 0.18);
+  border-color: #ef4444;
+  animation: kds-pulse 1.6s infinite;
+}
+.kds-stat.alert strong { color: #f87171; }
+
+@keyframes kds-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.35); }
+  50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+}
+
+/* Toolbar */
+.kds-toolbar {
+  padding: 10px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kds-views,
+.kds-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kds-vtab {
+  border: 1px solid #263653;
+  background: #141e31;
+  color: #b7c6dc;
+  border-radius: 10px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.kds-vtab.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
+.kds-fpill {
+  border: 1px solid #263653;
+  background: #111a2c;
+  color: #9bb0cb;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.kds-fpill.active {
+  background: #edf2f9;
+  border-color: #edf2f9;
+  color: #0d1422;
+}
+
+.kds-fpill.urgent.active {
+  background: #ef4444;
+  border-color: #ef4444;
+  color: #fff;
+}
+
+/* Main Content */
+.kds-main {
+  flex: 1;
+  padding: 8px 18px 28px;
+}
+
+.kds-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+.kds-empty {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 60px 20px;
+  background: #131c2e;
+  border: 1px dashed #2c3e61;
+  border-radius: 16px;
+  color: #8ea3c2;
+}
+
+.kds-empty strong {
+  display: block;
+  font-size: 20px;
+  color: #dbe6f5;
+  margin-bottom: 6px;
+}
+
+/* Ticket Card */
+.kds-ticket {
+  background: #162136;
+  border: 1px solid #283957;
+  border-top: 6px solid #10b981;
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+
+.kds-ticket.warn { border-top-color: #f59e0b; }
+.kds-ticket.late { border-top-color: #ef4444; box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.45), 0 10px 28px rgba(0, 0, 0, 0.35); }
+.kds-ticket.ready { border-top-color: #3b82f6; background: #14223a; }
+
+.kds-t-head {
+  padding: 12px 14px;
+  background: #111a2c;
+  border-bottom: 1px solid #24334f;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.kds-t-title {
+  font-size: 21px;
+  font-weight: 850;
+  color: #fff;
+  line-height: 1.1;
+}
+
+.kds-t-sub {
+  font-size: 12px;
+  color: #9bb0cb;
+  margin-top: 3px;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.kds-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.kds-badge.new { background: rgba(59, 130, 246, 0.22); color: #93c5fd; }
+.kds-badge.accepted { background: rgba(139, 92, 246, 0.24); color: #c4b5fd; }
+.kds-badge.preparing { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+.kds-badge.ready { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
+.kds-badge.delivery { background: rgba(99, 102, 241, 0.25); color: #a5b4fc; }
+.kds-badge.gps { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+
+.kds-timer-box {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.kds-elapsed {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 20px;
+  font-weight: 850;
+  color: #34d399;
+}
+
+.kds-ticket.warn .kds-elapsed { color: #fbbf24; }
+.kds-ticket.late .kds-elapsed { color: #f87171; }
+.kds-ticket.ready .kds-elapsed { color: #60a5fa; }
+
+.kds-eta {
+  font-size: 11px;
+  font-weight: 700;
+  color: #9bb0cb;
+}
+
+.kds-ticket.late .kds-eta { color: #fca5a5; }
+
+/* Tappable Item Checklist */
+.kds-items {
+  list-style: none;
+  margin: 0;
+  padding: 8px 10px;
+  display: grid;
+  gap: 6px;
+}
+
+.kds-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: #1b2842;
+  border: 1px solid #263653;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+
+.kds-item:hover {
+  background: #223252;
+}
+
+.kds-item.checked {
+  opacity: 0.48;
+  background: #131d30;
+}
+
+.kds-item.checked .kds-item-name {
+  text-decoration: line-through;
+}
+
+.kds-check {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 2px solid #52688f;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 900;
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: #0d1422;
+}
+
+.kds-item.checked .kds-check {
+  background: #34d399;
+  border-color: #34d399;
+}
+
+.kds-item-qty {
+  font-size: 17px;
+  font-weight: 900;
+  color: #ff9f5e;
+  min-width: 28px;
+}
+
+.kds-item-name {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #fff;
+  line-height: 1.25;
+}
+
+.kds-item-note {
+  margin-top: 3px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.16);
+  padding: 2px 7px;
+  border-radius: 6px;
+  display: inline-block;
+}
+
+.kds-order-note {
+  margin: 4px 10px 8px;
+  padding: 8px 10px;
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  color: #fef08a;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.kds-prep-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-top: 1px solid #24334f;
+  background: #121c2f;
+  font-size: 12px;
+  color: #a9bad4;
+  font-weight: 700;
+}
+
+.kds-prep-btns {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.kds-prep-btns button {
+  border: 1px solid #354a73;
+  background: #1b2842;
+  color: #edf2f9;
+  border-radius: 7px;
+  padding: 4px 9px;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.kds-prep-btns button:hover {
+  background: #2b3f66;
+}
+
+.kds-t-actions {
+  padding: 10px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-top: 1px solid #24334f;
+  background: #111a2c;
+}
+
+.kds-act {
+  flex: 1;
+  min-width: 96px;
+  border: 0;
+  border-radius: 10px;
+  padding: 12px 10px;
+  font-size: 13.5px;
+  font-weight: 850;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #fff;
+}
+
+.kds-act.accept { background: #6366f1; }
+.kds-act.accept:hover { background: #4f46e5; }
+.kds-act.prep { background: #d95b16; }
+.kds-act.prep:hover { background: #bd4c0e; }
+.kds-act.ready { background: #10b981; color: #052e16; }
+.kds-act.ready:hover { background: #059669; color: #fff; }
+.kds-act.reject {
+  flex: 0 0 auto;
+  min-width: 72px;
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+}
+
+.kds-ready-note {
+  width: 100%;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #6ee7b7;
+  padding: 6px 4px;
+}
+
+/* All-Day Prep Batching */
+.kds-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.kds-section-head h2 {
+  margin: 0;
+  font-size: 20px;
+  color: #fff;
+}
+
+.kds-section-head span {
+  color: #8ea3c2;
+  font-size: 13px;
+}
+
+.kds-allday-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  gap: 12px;
+}
+
+.kds-batch-card {
+  background: #162136;
+  border: 1px solid #283957;
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kds-batch-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.kds-batch-name {
+  font-size: 17px;
+  font-weight: 800;
+  color: #fff;
+}
+
+.kds-batch-qty {
+  font-size: 28px;
+  font-weight: 900;
+  color: #ff9f5e;
+  line-height: 1;
+}
+
+.kds-batch-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.kds-bchip {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #1e2d48;
+  color: #cfe0f5;
+}
+
+/* Quick 86 / Stock Control */
+.kds-stock-bar {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.kds-stock-bar input {
+  flex: 1;
+  min-width: 220px;
+}
+
+.kds-stock-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.kds-stock-card {
+  background: #162136;
+  border: 1px solid #283957;
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.kds-stock-card.soldout {
+  opacity: 0.72;
+  border-color: #991b1b;
+  background: #231620;
+}
+
+.kds-stock-card strong {
+  display: block;
+  font-size: 14.5px;
+  color: #fff;
+}
+
+.kds-stock-card small {
+  color: #8ea3c2;
+  font-size: 12px;
+}
+
+.kds-stock-btn {
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 850;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.kds-stock-btn.on { background: #10b981; color: #052e16; }
+.kds-stock-btn.off { background: #ef4444; color: #fff; }
+
+/* Completed Today List */
+.kds-completed-list {
+  display: grid;
+  gap: 8px;
+}
+
+.kds-comp-row {
+  background: #162136;
+  border: 1px solid #283957;
+  border-radius: 12px;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.kds-comp-row strong {
+  color: #fff;
+  font-size: 15px;
+}
+
+.kds-comp-items {
+  color: #b7c6dc;
+  font-size: 13px;
+}
+
+.kds-footer {
+  padding: 10px 18px;
+  border-top: 1px solid #1e2c45;
+  background: #0f1728;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #8ea3c2;
+}
+
+@media (max-width: 640px) {
+  .kds-grid { grid-template-columns: 1fr; }
+  .kds-clock { font-size: 15px; }
+}

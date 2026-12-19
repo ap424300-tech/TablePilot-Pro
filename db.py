@@ -224,7 +224,10 @@ def init_db():
                 created TEXT NOT NULL,
                 updated_at TEXT,
                 accepted_at TEXT,
-                completed_at TEXT
+                ready_at TEXT,
+                completed_at TEXT,
+                estimated_prep_min INTEGER NOT NULL DEFAULT 15,
+                actual_prep_min INTEGER
             );
 
             CREATE TABLE IF NOT EXISTS order_items(
@@ -349,7 +352,10 @@ def init_db():
         _add_column_if_missing(conn, "orders", "handled_by", "TEXT NOT NULL DEFAULT ''")
         _add_column_if_missing(conn, "orders", "updated_at", "TEXT")
         _add_column_if_missing(conn, "orders", "accepted_at", "TEXT")
+        _add_column_if_missing(conn, "orders", "ready_at", "TEXT")
         _add_column_if_missing(conn, "orders", "completed_at", "TEXT")
+        _add_column_if_missing(conn, "orders", "estimated_prep_min", "INTEGER NOT NULL DEFAULT 15")
+        _add_column_if_missing(conn, "orders", "actual_prep_min", "INTEGER")
 
         # Upgrade legacy order_items table (missing PK / FK / menu_item_id / item_notes)
         oi_cols = _column_names(conn, "order_items")

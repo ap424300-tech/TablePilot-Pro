@@ -566,6 +566,50 @@
   margin: 20px 0 18px;
 }
 
+.ticket-prep-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  background: var(--info-soft);
+  color: var(--info);
+  border-radius: 8px;
+  padding: 5px 8px;
+  margin: 6px 0 8px;
+  font-weight: 700;
+}
+
+.ticket-prep-row.late {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.ticket-prep-row.done {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.prep-adjust-btns {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.prep-adjust-btns button {
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.4;
+}
+
+.prep-adjust-btns button:hover {
+  background: rgba(0, 0, 0, 0.08);
+}
+
 /* Tables Floor Grid */
 .floor-grid {
   display: grid;
