@@ -1,0 +1,1796 @@
+import csv
+import io
+import json
+import os
+import re
+import secrets
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
+from uuid import uuid4
+
+from flask import Flask, Response, g, jsonify, make_response, request, send_from_directory
+from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from auth import (
+    client_ip,
+    create_session,
+    log_audit,
+    login_limiter,
+    public_limiter,
+    require_auth,
+    require_roles,
+    resolve_staff_identity,
+    revoke_session,
+)
+from config import (
+    ALLOWED_IMAGE_EXTENSIONS,
+    ALLOWED_STATUS_TRANSITIONS,
+    CALL_KINDS,
+    CALL_STATUSES,
+    DEFAULT_SETTINGS,
+    ENQUIRY_STATUSES,
+    FRONTEND_DIR,
+    HOST,
+    MAX_CONTENT_LENGTH,
+    MAX_IMAGE_BYTES,
+    OPEN_ORDER_STATUSES,
+    ORDER_STATUSES,
+    PAYMENT_METHODS,
+    PORT,
+    SECURE_COOKIES,
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_HOURS,
+    STAFF_PIN,
+    STAFF_PIN_IS_AUTO,
+    STAFF_ROLES,
+    TABLE_STATUSES,
+    UPLOAD_DIR,
+)
+from db import (
+    close_db,
+    execute,
+    get_db,
+    get_settings,
+    init_db,
+    now_iso,
+    query_all,
+    query_one,
+)
+from qr_util import qr_svg
+
+app = Flask(__name__, static_folder=FRONTEND_DIR, static_url_path="")
+app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
+app.teardown_appcontext(close_db)
+
+PHONE_RE = re.compile(r"^[+0-9][0-9\s\-().]{6,20}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+USERNAME_RE = re.compile(r"^[a-zA-Z0-9._-]{3,32}$")
+ORDER_CODE_RE = re.compile(r"^[A-Z0-9\-]{4,24}$")
+
+
+# ---------------------------------------------------------------------------
+# Security headers & error handling
+# ---------------------------------------------------------------------------
+@app.after_request
+def add_security_headers(resp):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if request.path.startswith("/api/"):
+        resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
+
+
+@app.errorhandler(HTTPException)
+def handle_http_exception(exc):
+    if request.path.startswith("/api/"):
+        msg = "Request body is too large (max 5 MB)." if exc.code == 413 else (exc.description or "Request error.")
+        return jsonify(error=msg), exc.code
+    return exc
+
+
+@app.errorhandler(Exception)
+def handle_unexpected_exception(exc):
+    app.logger.exception("Unhandled error on %s %s: %s", request.method, request.path, exc)
+    if request.path.startswith("/api/"):
+        return jsonify(error="Internal server error. Please try again."), 500
+    return "Internal server error", 500
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def json_body():
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def clean_text(val, max_len=200):
+    if val is None:
+        return ""
+    s = str(val).replace("\x00", "").strip()
+    return s[:max_len]
+
+
+def to_int(val, default=None):
+    try:
+        if isinstance(val, bool):
+            return default
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def to_float(val, default=None):
+    try:
+        if isinstance(val, bool):
+            return default
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def csv_safe(val):
+    s = str(val if val is not None else "")
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
+def attach_order_items(orders):
+    if not orders:
+        return orders
+    ids = [o["id"] for o in orders]
+    placeholders = ",".join("?" for _ in ids)
+    items = query_all(
+        f"SELECT id, order_id, menu_item_id, item_name, qty, price, item_notes FROM order_items WHERE order_id IN ({placeholders}) ORDER BY id",
+        tuple(ids),
+    )
+    by_order = {}
+    for it in items:
+        by_order.setdefault(it["order_id"], []).append(it)
+    for o in orders:
+        o["items"] = by_order.get(o["id"], [])
+    return orders
+
+
+def get_active_table(table_number):
+    num = to_int(table_number)
+    if num is None or num < 1:
+        return None
+    return query_one(
+        "SELECT * FROM restaurant_tables WHERE table_number = ? AND is_active = 1 AND status != 'Disabled'",
+        (num,),
+    )
+
+
+def calc_totals(subtotal, settings):
+    gst_rate = max(0.0, min(28.0, to_float(settings.get("gst_rate"), 5.0) or 0.0))
+    sc_rate = max(0.0, min(25.0, to_float(settings.get("service_charge_rate"), 0.0) or 0.0))
+    tax_amount = int(round(subtotal * gst_rate / 100.0))
+    service_charge = int(round(subtotal * sc_rate / 100.0))
+    total = subtotal + tax_amount + service_charge
+    return {
+        "subtotal": subtotal,
+        "tax_rate": gst_rate,
+        "tax_amount": tax_amount,
+        "service_charge_rate": sc_rate,
+        "service_charge": service_charge,
+        "total": total,
+    }
+
+
+def _send_whatsapp_order_notice(order_code, table_num, total, currency="₹"):
+    """Optional Meta WhatsApp Cloud API notification. No-op unless configured."""
+    token = os.environ.get("WHATSAPP_TOKEN")
+    phone_id = os.environ.get("WHATSAPP_PHONE_NUMBER_ID")
+    recipient = os.environ.get("RESTAURANT_WHATSAPP_TO")
+    if not (token and phone_id and recipient):
+        return
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": recipient,
+        "type": "text",
+        "text": {"body": f"New TablePilot order {order_code} · Table {table_num} · {currency}{total}"},
+    }
+    req = urllib.request.Request(
+        f"https://graph.facebook.com/v21.0/{phone_id}/messages",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=4) as response:
+            response.read()
+    except Exception as exc:
+        app.logger.warning("WhatsApp notification was not sent: %s", exc)
+
+
+def _public_settings_payload(settings):
+    return {
+        "restaurant_name": settings.get("restaurant_name", "Kesari Cafe"),
+        "tagline": settings.get("tagline", ""),
+        "address": settings.get("address", ""),
+        "phone": settings.get("phone", ""),
+        "email": settings.get("email", ""),
+        "currency_symbol": settings.get("currency_symbol", "₹"),
+        "gst_rate": to_float(settings.get("gst_rate"), 5.0),
+        "service_charge_rate": to_float(settings.get("service_charge_rate"), 0.0),
+        "opening_hours": settings.get("opening_hours", ""),
+        "fssai_no": settings.get("fssai_no", ""),
+        "gst_number": settings.get("gst_number", ""),
+        "accepting_orders": settings.get("accepting_orders", "1") == "1",
+        "announcement": settings.get("announcement", ""),
+    }
+
+
+def _safe_image_url(url):
+    u = clean_text(url, 300)
+    if not u:
+        return ""
+    if u.startswith("/images/") or u.startswith("/uploads/"):
+        return u
+    if u.startswith("https://") or u.startswith("http://"):
+        return u
+    return ""
+
+
+def _parse_local_day_start_utc(days_ago=0):
+    local_now = datetime.now().astimezone()
+    start_local = (local_now - timedelta(days=days_ago)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return start_local.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+# ---------------------------------------------------------------------------
+# Static pages
+# ---------------------------------------------------------------------------
+@app.get("/")
+def home():
+    return app.send_static_file("index.html")
+
+
+@app.get("/uploads/<path:filename>")
+def serve_upload(filename):
+    return send_from_directory(UPLOAD_DIR, filename)
+
+
+# ---------------------------------------------------------------------------
+# Public API endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/health")
+def health():
+    try:
+        get_db().execute("SELECT 1").fetchone()
+        db_ok = True
+    except Exception:
+        db_ok = False
+    return jsonify(status="ok" if db_ok else "degraded", db=db_ok, time=now_iso())
+
+
+@app.get("/api/public/restaurant")
+def public_restaurant():
+    settings = get_settings()
+    tables_count = query_one(
+        "SELECT COUNT(*) AS count FROM restaurant_tables WHERE is_active = 1 AND status != 'Disabled'"
+    )["count"]
+    dish_count = query_one("SELECT COUNT(*) AS count FROM menu_items WHERE available = 1")["count"]
+    return jsonify(
+        **_public_settings_payload(settings),
+        active_tables=tables_count,
+        available_dishes=dish_count,
+    )
+
+
+@app.get("/api/tables/public")
+def public_tables():
+    rows = query_all(
+        """
+        SELECT table_number, label, zone, capacity, status
+        FROM restaurant_tables
+        WHERE is_active = 1 AND status != 'Disabled'
+        ORDER BY table_number
+        """
+    )
+    return jsonify(rows)
+
+
+@app.get("/api/categories")
+def public_categories():
+    rows = query_all(
+        """
+        SELECT c.id, c.name, c.description, c.icon, c.sort_order,
+               COUNT(m.id) AS item_count
+        FROM categories c
+        LEFT JOIN menu_items m ON m.category_id = c.id
+        WHERE c.is_active = 1
+        GROUP BY c.id
+        ORDER BY c.sort_order, c.name
+        """
+    )
+    return jsonify(rows)
+
+
+@app.get("/api/menu")
+def public_menu():
+    sql = """
+        SELECT m.id, m.category_id, m.category, m.name, m.description, m.price, m.icon,
+               m.image_url, m.spicy, m.is_veg, m.is_vegan, m.is_gluten_free, m.is_featured,
+               m.allergens, m.prep_time_min, m.calories, m.sort_order, m.available
+        FROM menu_items m
+        LEFT JOIN categories c ON c.id = m.category_id
+        WHERE COALESCE(c.is_active, 1) = 1
+    """
+    params = []
+    cat = clean_text(request.args.get("category"), 80)
+    if cat and cat.lower() != "all":
+        sql += " AND m.category = ?"
+        params.append(cat)
+
+    q = clean_text(request.args.get("q"), 80).lower()
+    if q:
+        sql += " AND (lower(m.name) LIKE ? OR lower(m.description) LIKE ? OR lower(m.category) LIKE ? OR lower(m.allergens) LIKE ?)"
+        like = f"%{q}%"
+        params.extend([like, like, like, like])
+
+    diet = clean_text(request.args.get("diet"), 20).lower()
+    if diet == "veg":
+        sql += " AND m.is_veg = 1"
+    elif diet == "vegan":
+        sql += " AND m.is_vegan = 1"
+    elif diet == "gf":
+        sql += " AND m.is_gluten_free = 1"
+    elif diet == "spicy":
+        sql += " AND m.spicy >= 1"
+
+    if request.args.get("available_only") in ("1", "true"):
+        sql += " AND m.available = 1"
+    if request.args.get("featured") in ("1", "true"):
+        sql += " AND m.is_featured = 1"
+
+    sql += " ORDER BY COALESCE(c.sort_order, 999), m.sort_order, m.id"
+    return jsonify(query_all(sql, tuple(params)))
+
+
+@app.post("/api/orders")
+def create_order():
+    ip_key = f"order:{client_ip()}"
+    if public_limiter.is_limited(ip_key, 30, 300):
+        return jsonify(error="Too many orders submitted recently. Please wait a moment."), 429
+
+    settings = get_settings()
+    if settings.get("accepting_orders", "1") != "1":
+        return jsonify(error="The restaurant is temporarily paused for new online orders."), 503
+
+    data = json_body()
+    tbl = get_active_table(data.get("table_number"))
+    if not tbl:
+        return jsonify(error="Please choose a valid, active table number."), 400
+
+    # Optional QR token verification if supplied
+    provided_token = clean_text(data.get("qr_token"), 64)
+    if provided_token and not secrets.compare_digest(provided_token.encode(), tbl["qr_token"].encode()):
+        return jsonify(error="This QR code is no longer valid. Please scan the latest table QR."), 400
+
+    raw_items = data.get("items")
+    if not isinstance(raw_items, list) or not (0 < len(raw_items) <= 40):
+        return jsonify(error="Please add at least one dish to place an order."), 400
+
+    # Merge duplicate menu_item_id entries safely
+    merged = {}
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            return jsonify(error="Invalid order item format."), 400
+        item_id = to_int(entry.get("menu_item_id"))
+        qty = to_int(entry.get("quantity"))
+        note = clean_text(entry.get("notes") or entry.get("item_notes"), 120)
+        if item_id is None or qty is None or not (1 <= qty <= 50):
+            return jsonify(error="Each dish must have a valid quantity (1 to 50)."), 400
+        if item_id in merged:
+            new_qty = merged[item_id]["qty"] + qty
+            if new_qty > 50:
+                return jsonify(error="Maximum quantity per dish is 50."), 400
+            merged[item_id]["qty"] = new_qty
+            if note:
+                combined = (merged[item_id]["note"] + "; " + note).strip("; ")
+                merged[item_id]["note"] = combined[:120]
+        else:
+            merged[item_id] = {"qty": qty, "note": note}
+
+    picked = []
+    for item_id, info in merged.items():
+        row = query_one(
+            "SELECT id, name, price, available FROM menu_items WHERE id = ?",
+            (item_id,),
+        )
+        if not row or not row["available"]:
+            return jsonify(error="One or more selected dishes are currently sold out. Please refresh the menu."), 400
+        picked.append((row["id"], row["name"], info["qty"], row["price"], info["note"]))
+
+    subtotal = sum(qty * price for _, _, qty, price, _ in picked)
+    totals = calc_totals(subtotal, settings)
+
+    prefix = re.sub(r"[^A-Z0-9]", "", (settings.get("order_prefix") or "TP").upper())[:4] or "TP"
+    code = f"{prefix}-{secrets.token_hex(4).upper()}"
+    notes = clean_text(data.get("notes"), 240)
+    customer_name = clean_text(data.get("customer_name"), 60)
+    ts = now_iso()
+
+    conn = get_db()
+    cur = conn.execute(
+        """
+        INSERT INTO orders(
+            code, table_no, customer_name, notes, status,
+            subtotal, tax_rate, tax_amount, service_charge, discount_amount, total,
+            payment_status, created, updated_at
+        ) VALUES(?,?,?,?, 'New', ?,?,?,?, 0, ?, 'Unpaid', ?, ?)
+        """,
+        (
+            code,
+            tbl["table_number"],
+            customer_name,
+            notes,
+            totals["subtotal"],
+            totals["tax_rate"],
+            totals["tax_amount"],
+            totals["service_charge"],
+            totals["total"],
+            ts,
+            ts,
+        ),
+    )
+    order_id = cur.lastrowid
+    conn.executemany(
+        "INSERT INTO order_items(order_id, menu_item_id, item_name, qty, price, item_notes) VALUES(?,?,?,?,?,?)",
+        [(order_id, mid, name, qty, price, inote) for mid, name, qty, price, inote in picked],
+    )
+    if tbl["status"] == "Available":
+        conn.execute(
+            "UPDATE restaurant_tables SET status = 'Occupied' WHERE id = ?",
+            (tbl["id"],),
+        )
+    conn.commit()
+
+    public_limiter.record(ip_key, 300)
+    _send_whatsapp_order_notice(code, tbl["table_number"], totals["total"], settings.get("currency_symbol", "₹"))
+
+    return jsonify(
+        order_code=code,
+        table_no=tbl["table_number"],
+        status="New",
+        **totals,
+        created=ts,
+    ), 201
+
+
+@app.get("/api/track/<code>")
+def track_order(code):
+    norm_code = clean_text(code, 24).upper()
+    if not ORDER_CODE_RE.match(norm_code):
+        return jsonify(error="Invalid order code format."), 400
+    row = query_one(
+        """
+        SELECT id, code, table_no, customer_name, notes, status,
+               subtotal, tax_rate, tax_amount, service_charge, total,
+               payment_status, payment_method, rejection_reason,
+               created, updated_at, accepted_at, completed_at
+        FROM orders WHERE code = ?
+        """,
+        (norm_code,),
+    )
+    if not row:
+        return jsonify(error="Order not found. Please check your order code."), 404
+    attach_order_items([row])
+    return jsonify(row)
+
+
+@app.post("/api/calls")
+def create_call():
+    ip_key = f"call:{client_ip()}"
+    if public_limiter.is_limited(ip_key, 20, 300):
+        return jsonify(error="Too many service requests. Please wait a moment."), 429
+
+    data = json_body()
+    tbl = get_active_table(data.get("table_number"))
+    if not tbl:
+        return jsonify(error="Invalid or inactive table number."), 400
+
+    kind = clean_text(data.get("kind"), 24)
+    if kind not in CALL_KINDS:
+        kind = "Waiter"
+    note = clean_text(data.get("note"), 160)
+
+    existing = query_one(
+        "SELECT id FROM calls WHERE table_no = ? AND kind = ? AND status IN ('Open', 'Acknowledged')",
+        (tbl["table_number"], kind),
+    )
+    if existing:
+        if note:
+            execute("UPDATE calls SET note = ? WHERE id = ?", (note, existing["id"]))
+        return jsonify(ok=True, duplicate=True, message=f"Your {kind.lower()} request is already active."), 200
+
+    execute(
+        "INSERT INTO calls(table_no, kind, note, status, created) VALUES(?,?,?, 'Open', ?)",
+        (tbl["table_number"], kind, note, now_iso()),
+    )
+    public_limiter.record(ip_key, 300)
+    return jsonify(ok=True, kind=kind, table_no=tbl["table_number"]), 201
+
+
+@app.post("/api/enquiries")
+def create_enquiry():
+    ip_key = f"enq:{client_ip()}"
+    if public_limiter.is_limited(ip_key, 8, 600):
+        return jsonify(error="Too many enquiries submitted. Please try again later."), 429
+
+    data = json_body()
+    name = clean_text(data.get("name"), 100)
+    business = clean_text(data.get("business"), 120)
+    phone = clean_text(data.get("phone"), 30)
+    email = clean_text(data.get("email"), 120)
+    interest = clean_text(data.get("interest"), 80) or "QR ordering + kitchen workflow"
+    message = clean_text(data.get("message"), 600)
+
+    if len(name) < 2:
+        return jsonify(error="Please enter your full name."), 400
+    if not PHONE_RE.match(phone):
+        return jsonify(error="Please enter a valid phone number."), 400
+    if email and not EMAIL_RE.match(email):
+        return jsonify(error="Please enter a valid email address."), 400
+
+    ts = now_iso()
+    execute(
+        """
+        INSERT INTO enquiries(name, business, phone, email, interest, message, status, created, updated_at)
+        VALUES(?,?,?,?,?,?, 'New', ?, ?)
+        """,
+        (name, business, phone, email, interest, message, ts, ts),
+    )
+    public_limiter.record(ip_key, 600)
+    return jsonify(message="Thank you! Your enquiry has been saved and our team will call you back."), 201
+
+
+# ---------------------------------------------------------------------------
+# Authentication API
+# ---------------------------------------------------------------------------
+@app.post("/api/auth/login")
+def auth_login():
+    data = json_body()
+    ip_key = f"login:{client_ip()}"
+    if login_limiter.is_limited(ip_key, 12, 300):
+        return jsonify(error="Too many failed login attempts. Please wait 5 minutes."), 429
+
+    mode = clean_text(data.get("mode"), 16).lower()
+    pin = str(data.get("pin") or "").strip()
+    username = clean_text(data.get("username"), 40).lower()
+    password = str(data.get("password") or "")
+
+    user_row = None
+    display_name = None
+    role = None
+    user_id = None
+
+    if mode == "pin" or (pin and not username):
+        if STAFF_PIN and secrets.compare_digest(pin.encode("utf-8"), STAFF_PIN.encode("utf-8")):
+            display_name = "PIN Operator"
+            role = "admin"
+            user_id = None
+        else:
+            # Also check staff user personal PIN hashes
+            candidates = query_all("SELECT id, username, full_name, role, pin_hash FROM staff_users WHERE is_active = 1 AND pin_hash IS NOT NULL")
+            for cand in candidates:
+                if check_password_hash(cand["pin_hash"], pin):
+                    user_id = cand["id"]
+                    display_name = cand["full_name"]
+                    role = cand["role"]
+                    username = cand["username"]
+                    break
+            if not role:
+                login_limiter.record(ip_key, 300)
+                return jsonify(error="Incorrect staff PIN."), 401
+    else:
+        if not username or not password:
+            return jsonify(error="Username and password are required."), 400
+        user_row = query_one(
+            "SELECT * FROM staff_users WHERE lower(username) = ?",
+            (username,),
+        )
+        if not user_row or not check_password_hash(user_row["password_hash"], password):
+            login_limiter.record(ip_key, 300)
+            return jsonify(error="Invalid username or password."), 401
+        if not user_row["is_active"]:
+            return jsonify(error="This staff account is disabled. Contact an admin."), 403
+        user_id = user_row["id"]
+        display_name = user_row["full_name"]
+        role = user_row["role"]
+
+    login_limiter.clear(ip_key)
+    ts = now_iso()
+    if user_id is not None:
+        execute("UPDATE staff_users SET last_login_at = ? WHERE id = ?", (ts, user_id))
+
+    token, expires_at = create_session(user_id, display_name, role)
+    actor = {"display_name": display_name, "role": role}
+    log_audit("login", "auth", str(user_id or "pin"), f"Signed in ({'PIN' if not user_row else 'password'})", actor=actor)
+
+    resp = make_response(
+        jsonify(
+            user={
+                "id": user_id,
+                "username": username or "pin-kiosk",
+                "full_name": display_name,
+                "role": role,
+            },
+            token=token,
+            expires_at=expires_at,
+        )
+    )
+    resp.set_cookie(
+        SESSION_COOKIE_NAME,
+        token,
+        httponly=True,
+        samesite="Lax",
+        secure=SECURE_COOKIES,
+        max_age=SESSION_TTL_HOURS * 3600,
+        path="/",
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+def auth_logout():
+    identity, _, _ = resolve_staff_identity()
+    if identity and identity.get("token"):
+        revoke_session(identity["token"])
+        log_audit("logout", "auth", str(identity.get("id") or "pin"), "Signed out", actor=identity)
+    resp = make_response(jsonify(ok=True))
+    resp.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    return resp
+
+
+@app.get("/api/auth/me")
+@require_auth
+def auth_me():
+    u = g.staff
+    return jsonify(
+        id=u["id"],
+        username=u["username"],
+        full_name=u["display_name"],
+        role=u["role"],
+        auth_source=u["auth_source"],
+    )
+
+
+@app.post("/api/auth/change-password")
+@require_auth
+def change_password():
+    if g.staff["id"] is None:
+        return jsonify(error="Password changes require a named staff account."), 400
+    data = json_body()
+    current_pw = str(data.get("current_password") or "")
+    new_pw = str(data.get("new_password") or "")
+    if len(new_pw) < 8:
+        return jsonify(error="New password must be at least 8 characters long."), 400
+    row = query_one("SELECT password_hash FROM staff_users WHERE id = ?", (g.staff["id"],))
+    if not row or not check_password_hash(row["password_hash"], current_pw):
+        return jsonify(error="Current password is incorrect."), 400
+    execute(
+        "UPDATE staff_users SET password_hash = ? WHERE id = ?",
+        (generate_password_hash(new_pw, method="scrypt"), g.staff["id"]),
+    )
+    log_audit("change_password", "staff_users", str(g.staff["id"]), "Updated own password")
+    return jsonify(ok=True, message="Password updated.")
+
+
+# ---------------------------------------------------------------------------
+# Staff Order Operations
+# ---------------------------------------------------------------------------
+@app.get("/api/orders")
+@require_auth
+def list_open_orders():
+    placeholders = ",".join("?" for _ in OPEN_ORDER_STATUSES)
+    rows = query_all(
+        f"SELECT * FROM orders WHERE status IN ({placeholders}) ORDER BY id ASC",
+        OPEN_ORDER_STATUSES,
+    )
+    return jsonify(attach_order_items(rows))
+
+
+@app.get("/api/orders/history")
+@require_roles("admin", "manager", "waiter")
+def orders_history():
+    sql = "SELECT * FROM orders WHERE 1=1"
+    params = []
+
+    status = clean_text(request.args.get("status"), 24)
+    if status and status in ORDER_STATUSES:
+        sql += " AND status = ?"
+        params.append(status)
+
+    table_no = to_int(request.args.get("table_no"))
+    if table_no is not None and table_no >= 1:
+        sql += " AND table_no = ?"
+        params.append(table_no)
+
+    q = clean_text(request.args.get("q"), 80)
+    if q:
+        sql += " AND (upper(code) LIKE ? OR lower(customer_name) LIKE ? OR lower(notes) LIKE ?)"
+        params.extend([f"%{q.upper()}%", f"%{q.lower()}%", f"%{q.lower()}%"])
+
+    date_from = clean_text(request.args.get("from"), 32)
+    date_to = clean_text(request.args.get("to"), 32)
+    if g.staff["role"] == "waiter":
+        sql += " AND created >= ?"
+        params.append(_parse_local_day_start_utc(0))
+    else:
+        if date_from:
+            sql += " AND created >= ?"
+            params.append(date_from)
+        if date_to:
+            sql += " AND created <= ?"
+            params.append(date_to + "T23:59:59+00:00" if len(date_to) == 10 else date_to)
+
+    limit = max(1, min(500, to_int(request.args.get("limit"), 100) or 100))
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
+    return jsonify(attach_order_items(query_all(sql, tuple(params))))
+
+
+@app.get("/api/orders/export.csv")
+@require_roles("admin", "manager")
+def export_orders_csv():
+    status = clean_text(request.args.get("status"), 24)
+    date_from = clean_text(request.args.get("from"), 32)
+    date_to = clean_text(request.args.get("to"), 32)
+
+    sql = "SELECT * FROM orders WHERE 1=1"
+    params = []
+    if status and status in ORDER_STATUSES:
+        sql += " AND status = ?"
+        params.append(status)
+    if date_from:
+        sql += " AND created >= ?"
+        params.append(date_from)
+    if date_to:
+        sql += " AND created <= ?"
+        params.append(date_to + "T23:59:59+00:00" if len(date_to) == 10 else date_to)
+    sql += " ORDER BY id DESC LIMIT 2000"
+
+    orders = attach_order_items(query_all(sql, tuple(params)))
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "Order Code",
+            "Table",
+            "Customer",
+            "Status",
+            "Items",
+            "Subtotal",
+            "Tax",
+            "Service Charge",
+            "Total",
+            "Payment Status",
+            "Payment Method",
+            "Notes",
+            "Rejection Reason",
+            "Handled By",
+            "Created At",
+        ]
+    )
+    for o in orders:
+        item_str = "; ".join(f"{it['qty']}x {it['item_name']}" for it in o["items"])
+        writer.writerow(
+            [
+                csv_safe(o["code"]),
+                o["table_no"],
+                csv_safe(o["customer_name"]),
+                csv_safe(o["status"]),
+                csv_safe(item_str),
+                o["subtotal"],
+                o["tax_amount"],
+                o["service_charge"],
+                o["total"],
+                csv_safe(o["payment_status"]),
+                csv_safe(o["payment_method"]),
+                csv_safe(o["notes"]),
+                csv_safe(o["rejection_reason"]),
+                csv_safe(o["handled_by"]),
+                csv_safe(o["created"]),
+            ]
+        )
+    log_audit("export_csv", "orders", "", f"Exported {len(orders)} orders")
+    return Response(
+        buf.getvalue(),
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="tablepilot-orders.csv"'},
+    )
+
+
+@app.patch("/api/orders/<int:order_id>")
+@require_auth
+def update_order(order_id):
+    order = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
+    if not order:
+        return jsonify(error="Order not found."), 404
+
+    data = json_body()
+    new_status = clean_text(data.get("status"), 24)
+    if new_status not in ORDER_STATUSES:
+        return jsonify(error="Invalid order status."), 400
+
+    # Role-specific workflow guards
+    role = g.staff["role"]
+    if role == "waiter" and new_status in ("Preparing", "Ready"):
+        return jsonify(error="Kitchen, manager, or admin role is required to mark orders preparing or ready."), 403
+    if role == "kitchen" and new_status in ("Served", "Paid"):
+        return jsonify(error="Waiter, manager, or admin role is required to serve or settle orders."), 403
+
+    current_status = order["status"]
+    if new_status != current_status:
+        allowed = ALLOWED_STATUS_TRANSITIONS.get(current_status, set())
+        if new_status not in allowed:
+            return jsonify(error=f"Cannot move order from '{current_status}' to '{new_status}'."), 400
+
+    reason = clean_text(data.get("rejection_reason") or data.get("reason"), 200)
+    if new_status in ("Rejected", "Cancelled") and not reason:
+        reason = "Rejected by kitchen" if new_status == "Rejected" else "Cancelled by staff"
+
+    payment_method = clean_text(data.get("payment_method"), 24)
+    if payment_method and payment_method not in PAYMENT_METHODS:
+        return jsonify(error="Invalid payment method."), 400
+
+    ts = now_iso()
+    payment_status = order["payment_status"]
+    accepted_at = order["accepted_at"]
+    completed_at = order["completed_at"]
+
+    if new_status in ("Accepted", "Preparing") and not accepted_at:
+        accepted_at = ts
+    if new_status == "Paid":
+        payment_status = "Paid"
+        completed_at = ts
+        if not payment_method:
+            payment_method = order["payment_method"] or "Cash"
+    elif new_status in ("Rejected", "Cancelled"):
+        completed_at = ts
+
+    execute(
+        """
+        UPDATE orders
+        SET status = ?, payment_status = ?, payment_method = ?,
+            rejection_reason = CASE WHEN ? != '' THEN ? ELSE rejection_reason END,
+            handled_by = ?, updated_at = ?, accepted_at = ?, completed_at = ?
+        WHERE id = ?
+        """,
+        (
+            new_status,
+            payment_status,
+            payment_method or order["payment_method"],
+            reason,
+            reason,
+            g.staff["display_name"],
+            ts,
+            accepted_at,
+            completed_at,
+            order_id,
+        ),
+    )
+
+    # Free table automatically if no other open orders remain on it
+    if new_status in ("Paid", "Rejected", "Cancelled"):
+        placeholders = ",".join("?" for _ in OPEN_ORDER_STATUSES)
+        remaining = query_one(
+            f"SELECT COUNT(*) AS cnt FROM orders WHERE table_no = ? AND status IN ({placeholders})",
+            (order["table_no"], *OPEN_ORDER_STATUSES),
+        )["cnt"]
+        if remaining == 0:
+            execute(
+                "UPDATE restaurant_tables SET status = ? WHERE table_number = ? AND status = 'Occupied'",
+                ("Cleaning" if new_status == "Paid" else "Available", order["table_no"]),
+            )
+
+    log_audit(
+        "order_status",
+        "orders",
+        order["code"],
+        f"{current_status} -> {new_status}" + (f" ({reason})" if reason else ""),
+    )
+    updated = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
+    attach_order_items([updated])
+    return jsonify(updated)
+
+
+# ---------------------------------------------------------------------------
+# Service Requests (Calls)
+# ---------------------------------------------------------------------------
+@app.get("/api/calls")
+@require_auth
+def list_calls():
+    show_all = request.args.get("status") == "all"
+    if show_all:
+        rows = query_all("SELECT * FROM calls ORDER BY id DESC LIMIT 100")
+    else:
+        rows = query_all("SELECT * FROM calls WHERE status IN ('Open', 'Acknowledged') ORDER BY id ASC")
+    return jsonify(rows)
+
+
+@app.patch("/api/calls/<int:call_id>")
+@require_roles("admin", "manager", "waiter")
+def update_call(call_id):
+    row = query_one("SELECT * FROM calls WHERE id = ?", (call_id,))
+    if not row:
+        return jsonify(error="Service request not found."), 404
+    status = clean_text(json_body().get("status"), 24)
+    if status not in CALL_STATUSES:
+        return jsonify(error="Invalid request status."), 400
+    ts = now_iso() if status == "Resolved" else row["resolved_at"]
+    by = g.staff["display_name"] if status == "Resolved" else row["resolved_by"]
+    execute(
+        "UPDATE calls SET status = ?, resolved_at = ?, resolved_by = ? WHERE id = ?",
+        (status, ts, by, call_id),
+    )
+    log_audit("call_status", "calls", str(call_id), f"Table {row['table_no']} {row['kind']} -> {status}")
+    return jsonify(ok=True, status=status)
+
+
+@app.delete("/api/calls/<int:call_id>")
+@require_roles("admin", "manager", "waiter")
+def resolve_call(call_id):
+    row = query_one("SELECT * FROM calls WHERE id = ?", (call_id,))
+    if not row:
+        return jsonify(error="Service request not found."), 404
+    execute(
+        "UPDATE calls SET status = 'Resolved', resolved_at = ?, resolved_by = ? WHERE id = ?",
+        (now_iso(), g.staff["display_name"], call_id),
+    )
+    log_audit("call_resolved", "calls", str(call_id), f"Table {row['table_no']} {row['kind']}")
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Tables Management & QR Codes
+# ---------------------------------------------------------------------------
+@app.get("/api/tables")
+@require_auth
+def list_tables():
+    placeholders = ",".join("?" for _ in OPEN_ORDER_STATUSES)
+    rows = query_all(
+        f"""
+        SELECT t.*,
+               (SELECT COUNT(*) FROM orders o WHERE o.table_no = t.table_number AND o.status IN ({placeholders})) AS open_orders,
+               (SELECT COALESCE(SUM(o.total), 0) FROM orders o WHERE o.table_no = t.table_number AND o.status IN ({placeholders})) AS open_amount,
+               (SELECT COUNT(*) FROM calls c WHERE c.table_no = t.table_number AND c.status IN ('Open', 'Acknowledged')) AS open_calls
+        FROM restaurant_tables t
+        ORDER BY t.table_number
+        """,
+        (*OPEN_ORDER_STATUSES, *OPEN_ORDER_STATUSES),
+    )
+    return jsonify(rows)
+
+
+@app.post("/api/tables")
+@require_roles("admin", "manager")
+def create_table():
+    data = json_body()
+    num = to_int(data.get("table_number"))
+    if num is None or not (1 <= num <= 500):
+        return jsonify(error="Table number must be between 1 and 500."), 400
+    if query_one("SELECT id FROM restaurant_tables WHERE table_number = ?", (num,)):
+        return jsonify(error=f"Table {num} already exists."), 409
+
+    label = clean_text(data.get("label"), 60) or f"Table {num:02d}"
+    zone = clean_text(data.get("zone"), 40) or "Main Hall"
+    capacity = to_int(data.get("capacity"), 4)
+    if capacity is None or not (1 <= capacity <= 50):
+        return jsonify(error="Capacity must be between 1 and 50."), 400
+    status = clean_text(data.get("status"), 24) or "Available"
+    if status not in TABLE_STATUSES:
+        status = "Available"
+
+    cur = execute(
+        """
+        INSERT INTO restaurant_tables(table_number, label, zone, capacity, status, qr_token, is_active, created_at)
+        VALUES(?,?,?,?,?,?,1,?)
+        """,
+        (num, label, zone, capacity, status, secrets.token_urlsafe(12), now_iso()),
+    )
+    log_audit("table_create", "restaurant_tables", str(num), f"{label} ({zone}, {capacity} seats)")
+    return jsonify(query_one("SELECT * FROM restaurant_tables WHERE id = ?", (cur.lastrowid,))), 201
+
+
+@app.patch("/api/tables/<int:table_id>")
+@require_roles("admin", "manager", "waiter")
+def update_table(table_id):
+    tbl = query_one("SELECT * FROM restaurant_tables WHERE id = ?", (table_id,))
+    if not tbl:
+        return jsonify(error="Table not found."), 404
+    data = json_body()
+    role = g.staff["role"]
+
+    status = clean_text(data.get("status"), 24) or tbl["status"]
+    if status not in TABLE_STATUSES:
+        return jsonify(error="Invalid table status."), 400
+
+    if role == "waiter":
+        # Waiters can update operational status only
+        execute("UPDATE restaurant_tables SET status = ? WHERE id = ?", (status, table_id))
+        log_audit("table_status", "restaurant_tables", str(tbl["table_number"]), f"{tbl['status']} -> {status}")
+        return jsonify(query_one("SELECT * FROM restaurant_tables WHERE id = ?", (table_id,)))
+
+    label = clean_text(data.get("label"), 60) if "label" in data else tbl["label"]
+    zone = clean_text(data.get("zone"), 40) if "zone" in data else tbl["zone"]
+    capacity = to_int(data.get("capacity"), tbl["capacity"]) if "capacity" in data else tbl["capacity"]
+    if capacity is None or not (1 <= capacity <= 50):
+        return jsonify(error="Capacity must be between 1 and 50."), 400
+    is_active = int(bool(data["is_active"])) if "is_active" in data else tbl["is_active"]
+
+    execute(
+        "UPDATE restaurant_tables SET label=?, zone=?, capacity=?, status=?, is_active=? WHERE id=?",
+        (label or f"Table {tbl['table_number']:02d}", zone or "Main Hall", capacity, status, is_active, table_id),
+    )
+    log_audit("table_update", "restaurant_tables", str(tbl["table_number"]), f"status={status}, zone={zone}, cap={capacity}")
+    return jsonify(query_one("SELECT * FROM restaurant_tables WHERE id = ?", (table_id,)))
+
+
+@app.delete("/api/tables/<int:table_id>")
+@require_roles("admin", "manager")
+def delete_table(table_id):
+    tbl = query_one("SELECT * FROM restaurant_tables WHERE id = ?", (table_id,))
+    if not tbl:
+        return jsonify(error="Table not found."), 404
+    placeholders = ",".join("?" for _ in OPEN_ORDER_STATUSES)
+    open_cnt = query_one(
+        f"SELECT COUNT(*) AS cnt FROM orders WHERE table_no = ? AND status IN ({placeholders})",
+        (tbl["table_number"], *OPEN_ORDER_STATUSES),
+    )["cnt"]
+    if open_cnt > 0:
+        return jsonify(error="Cannot delete a table with open orders."), 409
+    execute("DELETE FROM restaurant_tables WHERE id = ?", (table_id,))
+    log_audit("table_delete", "restaurant_tables", str(tbl["table_number"]), tbl["label"])
+    return jsonify(ok=True)
+
+
+@app.post("/api/tables/<int:table_id>/rotate-qr")
+@require_roles("admin", "manager")
+def rotate_table_qr(table_id):
+    tbl = query_one("SELECT * FROM restaurant_tables WHERE id = ?", (table_id,))
+    if not tbl:
+        return jsonify(error="Table not found."), 404
+    new_token = secrets.token_urlsafe(12)
+    execute("UPDATE restaurant_tables SET qr_token = ? WHERE id = ?", (new_token, table_id))
+    log_audit("table_rotate_qr", "restaurant_tables", str(tbl["table_number"]), "Rotated QR token")
+    return jsonify(ok=True, qr_token=new_token)
+
+
+@app.get("/api/tables/<int:table_id>/qr.svg")
+@require_roles("admin", "manager", "waiter")
+def table_qr_svg(table_id):
+    tbl = query_one("SELECT * FROM restaurant_tables WHERE id = ?", (table_id,))
+    if not tbl:
+        return jsonify(error="Table not found."), 404
+    base_url = clean_text(request.args.get("base"), 200).rstrip("/") or request.host_url.rstrip("/")
+    include_token = request.args.get("secure") in ("1", "true")
+    params = {"table": tbl["table_number"]}
+    if include_token:
+        params["t"] = tbl["qr_token"]
+    target_url = f"{base_url}/menu.html?{urlencode(params)}"
+    try:
+        svg = qr_svg(target_url, box_size=7, quiet=4, title=f"QR Code for Table {tbl['table_number']}")
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    return Response(svg, mimetype="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------------------
+# Categories & Menu Management
+# ---------------------------------------------------------------------------
+@app.get("/api/categories/manage")
+@require_roles("admin", "manager")
+def manage_categories():
+    rows = query_all(
+        """
+        SELECT c.*, COUNT(m.id) AS item_count
+        FROM categories c
+        LEFT JOIN menu_items m ON m.category_id = c.id
+        GROUP BY c.id
+        ORDER BY c.sort_order, c.name
+        """
+    )
+    return jsonify(rows)
+
+
+@app.post("/api/categories")
+@require_roles("admin", "manager")
+def create_category():
+    data = json_body()
+    name = clean_text(data.get("name"), 60)
+    if len(name) < 2:
+        return jsonify(error="Category name must be at least 2 characters."), 400
+    if query_one("SELECT id FROM categories WHERE lower(name) = lower(?)", (name,)):
+        return jsonify(error="A category with that name already exists."), 409
+    desc = clean_text(data.get("description"), 160)
+    icon = clean_text(data.get("icon"), 8) or "🍽️"
+    sort_order = to_int(data.get("sort_order"), 50) or 50
+    is_active = int(bool(data.get("is_active", True)))
+    cur = execute(
+        "INSERT INTO categories(name, description, icon, sort_order, is_active, created_at) VALUES(?,?,?,?,?,?)",
+        (name, desc, icon, sort_order, is_active, now_iso()),
+    )
+    log_audit("category_create", "categories", str(cur.lastrowid), name)
+    return jsonify(query_one("SELECT * FROM categories WHERE id = ?", (cur.lastrowid,))), 201
+
+
+@app.patch("/api/categories/<int:cat_id>")
+@require_roles("admin", "manager")
+def update_category(cat_id):
+    cat = query_one("SELECT * FROM categories WHERE id = ?", (cat_id,))
+    if not cat:
+        return jsonify(error="Category not found."), 404
+    data = json_body()
+    name = clean_text(data.get("name"), 60) if "name" in data else cat["name"]
+    if len(name) < 2:
+        return jsonify(error="Category name must be at least 2 characters."), 400
+    conflict = query_one("SELECT id FROM categories WHERE lower(name) = lower(?) AND id != ?", (name, cat_id))
+    if conflict:
+        return jsonify(error="Another category already uses this name."), 409
+    desc = clean_text(data.get("description"), 160) if "description" in data else cat["description"]
+    icon = clean_text(data.get("icon"), 8) if "icon" in data else cat["icon"]
+    sort_order = to_int(data.get("sort_order"), cat["sort_order"]) if "sort_order" in data else cat["sort_order"]
+    is_active = int(bool(data["is_active"])) if "is_active" in data else cat["is_active"]
+
+    conn = get_db()
+    conn.execute(
+        "UPDATE categories SET name=?, description=?, icon=?, sort_order=?, is_active=? WHERE id=?",
+        (name, desc, icon or "🍽️", sort_order if sort_order is not None else 0, is_active, cat_id),
+    )
+    if name != cat["name"]:
+        conn.execute("UPDATE menu_items SET category = ? WHERE category_id = ?", (name, cat_id))
+    conn.commit()
+    log_audit("category_update", "categories", str(cat_id), name)
+    return jsonify(query_one("SELECT * FROM categories WHERE id = ?", (cat_id,)))
+
+
+@app.delete("/api/categories/<int:cat_id>")
+@require_roles("admin", "manager")
+def delete_category(cat_id):
+    cat = query_one("SELECT * FROM categories WHERE id = ?", (cat_id,))
+    if not cat:
+        return jsonify(error="Category not found."), 404
+    used = query_one("SELECT COUNT(*) AS cnt FROM menu_items WHERE category_id = ?", (cat_id,))["cnt"]
+    if used > 0:
+        return jsonify(error=f"Cannot delete category with {used} menu item(s). Move or delete those dishes first."), 409
+    execute("DELETE FROM categories WHERE id = ?", (cat_id,))
+    log_audit("category_delete", "categories", str(cat_id), cat["name"])
+    return jsonify(ok=True)
+
+
+@app.get("/api/menu/manage")
+@require_auth
+def manage_menu():
+    rows = query_all(
+        """
+        SELECT m.*, c.is_active AS category_active
+        FROM menu_items m
+        LEFT JOIN categories c ON c.id = m.category_id
+        ORDER BY COALESCE(c.sort_order, 999), m.sort_order, m.id
+        """
+    )
+    return jsonify(rows)
+
+
+@app.post("/api/menu")
+@require_roles("admin", "manager")
+def create_menu_item():
+    data = json_body()
+    name = clean_text(data.get("name"), 80)
+    if len(name) < 2:
+        return jsonify(error="Dish name must be at least 2 characters."), 400
+    price = to_int(data.get("price"))
+    if price is None or not (0 <= price <= 100000):
+        return jsonify(error="Price must be a valid non-negative integer."), 400
+
+    cat_id = to_int(data.get("category_id"))
+    cat_row = None
+    if cat_id:
+        cat_row = query_one("SELECT * FROM categories WHERE id = ?", (cat_id,))
+    if not cat_row:
+        cat_name = clean_text(data.get("category"), 60)
+        if cat_name:
+            cat_row = query_one("SELECT * FROM categories WHERE lower(name) = lower(?)", (cat_name,))
+    if not cat_row:
+        return jsonify(error="Please select a valid category."), 400
+
+    spicy = max(0, min(2, to_int(data.get("spicy"), 0) or 0))
+    prep_time = max(1, min(180, to_int(data.get("prep_time_min"), 15) or 15))
+    calories = to_int(data.get("calories"))
+    if calories is not None and not (0 <= calories <= 10000):
+        calories = None
+    sort_order = to_int(data.get("sort_order"), 0) or 0
+
+    cur = execute(
+        """
+        INSERT INTO menu_items(
+            category_id, category, name, description, price, icon, image_url,
+            spicy, is_veg, is_vegan, is_gluten_free, is_featured, allergens,
+            prep_time_min, calories, sort_order, available, updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            cat_row["id"],
+            cat_row["name"],
+            name,
+            clean_text(data.get("description"), 280),
+            price,
+            clean_text(data.get("icon"), 8) or "🍽️",
+            _safe_image_url(data.get("image_url")),
+            spicy,
+            int(bool(data.get("is_veg", True))),
+            int(bool(data.get("is_vegan", False))),
+            int(bool(data.get("is_gluten_free", False))),
+            int(bool(data.get("is_featured", False))),
+            clean_text(data.get("allergens"), 160),
+            prep_time,
+            calories,
+            sort_order,
+            int(bool(data.get("available", True))),
+            now_iso(),
+        ),
+    )
+    log_audit("menu_create", "menu_items", str(cur.lastrowid), f"{name} (₹{price})")
+    return jsonify(query_one("SELECT * FROM menu_items WHERE id = ?", (cur.lastrowid,))), 201
+
+
+@app.patch("/api/menu/<int:item_id>")
+@require_roles("admin", "manager", "kitchen")
+def update_menu_item(item_id):
+    item = query_one("SELECT * FROM menu_items WHERE id = ?", (item_id,))
+    if not item:
+        return jsonify(error="Menu item not found."), 404
+    data = json_body()
+
+    # Kitchen role can only toggle availability
+    if g.staff["role"] == "kitchen":
+        if "available" not in data:
+            return jsonify(error="Kitchen role can only update dish availability."), 403
+        avail = int(bool(data["available"]))
+        execute("UPDATE menu_items SET available = ?, updated_at = ? WHERE id = ?", (avail, now_iso(), item_id))
+        log_audit("menu_availability", "menu_items", str(item_id), f"{item['name']} -> {'Available' if avail else 'Sold out'}")
+        return jsonify(ok=True, available=avail)
+
+    name = clean_text(data.get("name"), 80) if "name" in data else item["name"]
+    if len(name) < 2:
+        return jsonify(error="Dish name must be at least 2 characters."), 400
+    price = to_int(data.get("price"), item["price"]) if "price" in data else item["price"]
+    if price is None or not (0 <= price <= 100000):
+        return jsonify(error="Price must be a valid non-negative integer."), 400
+
+    cat_id = item["category_id"]
+    cat_name = item["category"]
+    if "category_id" in data:
+        cat_row = query_one("SELECT id, name FROM categories WHERE id = ?", (to_int(data.get("category_id")),))
+        if not cat_row:
+            return jsonify(error="Invalid category."), 400
+        cat_id, cat_name = cat_row["id"], cat_row["name"]
+    elif "category" in data:
+        cat_row = query_one("SELECT id, name FROM categories WHERE lower(name) = lower(?)", (clean_text(data.get("category"), 60),))
+        if not cat_row:
+            return jsonify(error="Invalid category."), 400
+        cat_id, cat_name = cat_row["id"], cat_row["name"]
+
+    spicy = max(0, min(2, to_int(data.get("spicy"), item["spicy"]) or 0)) if "spicy" in data else item["spicy"]
+    prep_time = max(1, min(180, to_int(data.get("prep_time_min"), item["prep_time_min"]) or 15)) if "prep_time_min" in data else item["prep_time_min"]
+    calories = to_int(data.get("calories")) if "calories" in data else item["calories"]
+    if calories is not None and not (0 <= calories <= 10000):
+        calories = None
+
+    execute(
+        """
+        UPDATE menu_items SET
+            category_id=?, category=?, name=?, description=?, price=?, icon=?, image_url=?,
+            spicy=?, is_veg=?, is_vegan=?, is_gluten_free=?, is_featured=?, allergens=?,
+            prep_time_min=?, calories=?, sort_order=?, available=?, updated_at=?
+        WHERE id=?
+        """,
+        (
+            cat_id,
+            cat_name,
+            name,
+            clean_text(data.get("description"), 280) if "description" in data else item["description"],
+            price,
+            (clean_text(data.get("icon"), 8) or "🍽️") if "icon" in data else item["icon"],
+            _safe_image_url(data.get("image_url")) if "image_url" in data else item["image_url"],
+            spicy,
+            int(bool(data["is_veg"])) if "is_veg" in data else item["is_veg"],
+            int(bool(data["is_vegan"])) if "is_vegan" in data else item["is_vegan"],
+            int(bool(data["is_gluten_free"])) if "is_gluten_free" in data else item["is_gluten_free"],
+            int(bool(data["is_featured"])) if "is_featured" in data else item["is_featured"],
+            clean_text(data.get("allergens"), 160) if "allergens" in data else item["allergens"],
+            prep_time,
+            calories,
+            (to_int(data.get("sort_order"), item["sort_order"]) or 0) if "sort_order" in data else item["sort_order"],
+            int(bool(data["available"])) if "available" in data else item["available"],
+            now_iso(),
+            item_id,
+        ),
+    )
+    log_audit("menu_update", "menu_items", str(item_id), name)
+    return jsonify(ok=True, item=query_one("SELECT * FROM menu_items WHERE id = ?", (item_id,)))
+
+
+@app.delete("/api/menu/<int:item_id>")
+@require_roles("admin", "manager")
+def delete_menu_item(item_id):
+    item = query_one("SELECT * FROM menu_items WHERE id = ?", (item_id,))
+    if not item:
+        return jsonify(error="Menu item not found."), 404
+    execute("DELETE FROM menu_items WHERE id = ?", (item_id,))
+    log_audit("menu_delete", "menu_items", str(item_id), item["name"])
+    return jsonify(ok=True)
+
+
+@app.post("/api/uploads/menu-image")
+@require_roles("admin", "manager")
+def upload_menu_image():
+    file = request.files.get("image")
+    if not file or not file.filename:
+        return jsonify(error="Please choose an image file."), 400
+    ext = os.path.splitext(file.filename)[1].lower()
+    if ext not in ALLOWED_IMAGE_EXTENSIONS:
+        return jsonify(error="Only PNG, JPG, JPEG, and WEBP images are allowed."), 400
+
+    raw = file.read(MAX_IMAGE_BYTES + 1)
+    if len(raw) > MAX_IMAGE_BYTES:
+        return jsonify(error="Image must be 3 MB or smaller."), 400
+    if not raw:
+        return jsonify(error="Uploaded file is empty."), 400
+
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    # Re-encode with Pillow to validate image integrity, resize, and strip EXIF metadata
+    try:
+        from PIL import Image, ImageOps
+
+        img = Image.open(io.BytesIO(raw))
+        img = ImageOps.exif_transpose(img)
+        if img.mode in ("RGBA", "P", "LA"):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            rgba = img.convert("RGBA")
+            bg.paste(rgba, mask=rgba.split()[3])
+            img = bg
+        else:
+            img = img.convert("RGB")
+        img.thumbnail((1200, 900))
+        filename = f"dish-{uuid4().hex[:16]}.jpg"
+        out_path = os.path.join(UPLOAD_DIR, filename)
+        img.save(out_path, format="JPEG", quality=86, optimize=True)
+    except Exception:
+        return jsonify(error="Invalid or corrupted image file."), 400
+
+    url = f"/uploads/{filename}"
+    log_audit("image_upload", "uploads", filename, "Uploaded menu dish photo")
+    return jsonify(image_url=url), 201
+
+
+# ---------------------------------------------------------------------------
+# Enquiries Management
+# ---------------------------------------------------------------------------
+@app.get("/api/enquiries")
+@require_roles("admin", "manager")
+def list_enquiries():
+    status = clean_text(request.args.get("status"), 24)
+    if status and status in ENQUIRY_STATUSES:
+        rows = query_all("SELECT * FROM enquiries WHERE status = ? ORDER BY id DESC", (status,))
+    else:
+        rows = query_all("SELECT * FROM enquiries ORDER BY id DESC")
+    return jsonify(rows)
+
+
+@app.patch("/api/enquiries/<int:enq_id>")
+@require_roles("admin", "manager")
+def update_enquiry(enq_id):
+    row = query_one("SELECT * FROM enquiries WHERE id = ?", (enq_id,))
+    if not row:
+        return jsonify(error="Enquiry not found."), 404
+    data = json_body()
+    status = clean_text(data.get("status"), 24) or row["status"]
+    if status not in ENQUIRY_STATUSES:
+        return jsonify(error="Invalid enquiry status."), 400
+    notes = clean_text(data.get("staff_notes"), 500) if "staff_notes" in data else row["staff_notes"]
+    execute(
+        "UPDATE enquiries SET status = ?, staff_notes = ?, updated_at = ? WHERE id = ?",
+        (status, notes, now_iso(), enq_id),
+    )
+    log_audit("enquiry_update", "enquiries", str(enq_id), f"{row['name']} -> {status}")
+    return jsonify(query_one("SELECT * FROM enquiries WHERE id = ?", (enq_id,)))
+
+
+@app.delete("/api/enquiries/<int:enq_id>")
+@require_roles("admin", "manager")
+def delete_enquiry(enq_id):
+    cur = execute("DELETE FROM enquiries WHERE id = ?", (enq_id,))
+    if not cur.rowcount:
+        return jsonify(error="Enquiry not found."), 404
+    log_audit("enquiry_delete", "enquiries", str(enq_id), "Deleted enquiry")
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Summary & Analytics
+# ---------------------------------------------------------------------------
+@app.get("/api/admin/summary")
+@require_auth
+def admin_summary():
+    day_start = _parse_local_day_start_utc(0)
+    placeholders = ",".join("?" for _ in OPEN_ORDER_STATUSES)
+    stats = query_one(
+        f"""
+        SELECT
+            COUNT(*) AS orders,
+            COALESCE(SUM(CASE WHEN status = 'Paid' THEN total ELSE 0 END), 0) AS sales,
+            COALESCE(SUM(CASE WHEN status IN ({placeholders}) THEN 1 ELSE 0 END), 0) AS open,
+            COALESCE(SUM(CASE WHEN status = 'Paid' THEN 1 ELSE 0 END), 0) AS paid_count,
+            COALESCE(SUM(CASE WHEN status IN ('Rejected', 'Cancelled') THEN 1 ELSE 0 END), 0) AS cancelled_count
+        FROM orders
+        WHERE created >= ?
+        """,
+        (*OPEN_ORDER_STATUSES, day_start),
+    )
+    open_calls = query_one("SELECT COUNT(*) AS cnt FROM calls WHERE status IN ('Open', 'Acknowledged')")["cnt"]
+    new_enquiries = query_one("SELECT COUNT(*) AS cnt FROM enquiries WHERE status = 'New'")["cnt"]
+    sold_out = query_one("SELECT COUNT(*) AS cnt FROM menu_items WHERE available = 0")["cnt"]
+    occupied_tables = query_one("SELECT COUNT(*) AS cnt FROM restaurant_tables WHERE status = 'Occupied' AND is_active = 1")["cnt"]
+    total_tables = query_one("SELECT COUNT(*) AS cnt FROM restaurant_tables WHERE is_active = 1 AND status != 'Disabled'")["cnt"]
+    avg_order = int(round(stats["sales"] / stats["paid_count"])) if stats["paid_count"] else 0
+
+    return jsonify(
+        **stats,
+        avg_order=avg_order,
+        open_calls=open_calls,
+        new_enquiries=new_enquiries,
+        sold_out=sold_out,
+        occupied_tables=occupied_tables,
+        total_tables=total_tables,
+    )
+
+
+@app.get("/api/admin/analytics")
+@require_roles("admin", "manager")
+def admin_analytics():
+    days = to_int(request.args.get("days"), 7) or 7
+    if days not in (7, 14, 30, 90):
+        days = 7
+    start_iso = _parse_local_day_start_utc(days - 1)
+
+    overview = query_one(
+        """
+        SELECT
+            COUNT(*) AS total_orders,
+            COALESCE(SUM(CASE WHEN status = 'Paid' THEN 1 ELSE 0 END), 0) AS paid_orders,
+            COALESCE(SUM(CASE WHEN status IN ('Rejected', 'Cancelled') THEN 1 ELSE 0 END), 0) AS cancelled_orders,
+            COALESCE(SUM(CASE WHEN status = 'Paid' THEN total ELSE 0 END), 0) AS revenue,
+            COALESCE(SUM(CASE WHEN status = 'Paid' THEN tax_amount ELSE 0 END), 0) AS tax_collected
+        FROM orders
+        WHERE created >= ?
+        """,
+        (start_iso,),
+    )
+    overview["avg_order_value"] = int(round(overview["revenue"] / overview["paid_orders"])) if overview["paid_orders"] else 0
+
+    # Daily revenue series
+    daily_rows = query_all(
+        """
+        SELECT substr(created, 1, 10) AS day,
+               COUNT(*) AS orders,
+               COALESCE(SUM(CASE WHEN status = 'Paid' THEN total ELSE 0 END), 0) AS revenue
+        FROM orders
+        WHERE created >= ?
+        GROUP BY substr(created, 1, 10)
+        ORDER BY day ASC
+        """,
+        (start_iso,),
+    )
+    daily_map = {r["day"]: r for r in daily_rows}
+    today_utc = datetime.now(timezone.utc).date()
+    daily = []
+    for i in range(days - 1, -1, -1):
+        d = (today_utc - timedelta(days=i)).isoformat()
+        row = daily_map.get(d, {"day": d, "orders": 0, "revenue": 0})
+        daily.append(row)
+
+    status_breakdown = query_all(
+        """
+        SELECT status, COUNT(*) AS count
+        FROM orders
+        WHERE created >= ?
+        GROUP BY status
+        ORDER BY count DESC
+        """,
+        (start_iso,),
+    )
+
+    top_dishes = query_all(
+        """
+        SELECT oi.item_name AS name,
+               SUM(oi.qty) AS qty,
+               SUM(oi.qty * oi.price) AS revenue
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        WHERE o.created >= ? AND o.status NOT IN ('Rejected', 'Cancelled')
+        GROUP BY oi.item_name
+        ORDER BY qty DESC, revenue DESC
+        LIMIT 8
+        """,
+        (start_iso,),
+    )
+
+    category_revenue = query_all(
+        """
+        SELECT COALESCE(m.category, 'Other') AS category,
+               SUM(oi.qty) AS qty,
+               SUM(oi.qty * oi.price) AS revenue
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        LEFT JOIN menu_items m ON m.id = oi.menu_item_id
+        WHERE o.created >= ? AND o.status NOT IN ('Rejected', 'Cancelled')
+        GROUP BY COALESCE(m.category, 'Other')
+        ORDER BY revenue DESC
+        """,
+        (start_iso,),
+    )
+
+    payment_breakdown = query_all(
+        """
+        SELECT COALESCE(NULLIF(payment_method, ''), 'Unspecified') AS method,
+               COUNT(*) AS count,
+               COALESCE(SUM(total), 0) AS revenue
+        FROM orders
+        WHERE created >= ? AND status = 'Paid'
+        GROUP BY method
+        ORDER BY revenue DESC
+        """,
+        (start_iso,),
+    )
+
+    peak_hours = query_all(
+        """
+        SELECT substr(created, 12, 2) AS hour,
+               COUNT(*) AS orders
+        FROM orders
+        WHERE created >= ?
+        GROUP BY hour
+        ORDER BY hour ASC
+        """,
+        (start_iso,),
+    )
+
+    return jsonify(
+        days=days,
+        overview=overview,
+        daily=daily,
+        status_breakdown=status_breakdown,
+        top_dishes=top_dishes,
+        category_revenue=category_revenue,
+        payment_breakdown=payment_breakdown,
+        peak_hours=peak_hours,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Restaurant Settings
+# ---------------------------------------------------------------------------
+@app.get("/api/admin/settings")
+@require_roles("admin", "manager")
+def admin_get_settings():
+    return jsonify(get_settings())
+
+
+@app.patch("/api/admin/settings")
+@require_roles("admin", "manager")
+def admin_update_settings():
+    data = json_body()
+    ts = now_iso()
+    allowed = set(DEFAULT_SETTINGS.keys())
+    changed = []
+    conn = get_db()
+    for key, raw_val in data.items():
+        if key not in allowed:
+            continue
+        if key == "gst_rate":
+            v = max(0.0, min(28.0, to_float(raw_val, 5.0) or 0.0))
+            val = f"{v:g}"
+        elif key == "service_charge_rate":
+            v = max(0.0, min(25.0, to_float(raw_val, 0.0) or 0.0))
+            val = f"{v:g}"
+        elif key in ("accepting_orders", "show_marketing_home"):
+            val = "1" if str(raw_val).lower() in ("1", "true", "yes") else "0"
+        elif key == "order_prefix":
+            val = re.sub(r"[^A-Z0-9]", "", str(raw_val).upper())[:4] or "TP"
+        elif key == "currency_symbol":
+            val = clean_text(raw_val, 6) or "₹"
+        elif key == "email":
+            val = clean_text(raw_val, 120)
+            if val and not EMAIL_RE.match(val):
+                return jsonify(error="Please enter a valid contact email."), 400
+        else:
+            val = clean_text(raw_val, 240)
+        conn.execute(
+            """
+            INSERT INTO settings(key, value, updated_at) VALUES(?,?,?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+            """,
+            (key, val, ts),
+        )
+        changed.append(key)
+    conn.commit()
+    if changed:
+        log_audit("settings_update", "settings", "", ", ".join(changed))
+    return jsonify(get_settings())
+
+
+# ---------------------------------------------------------------------------
+# Staff Management & Audit Logs
+# ---------------------------------------------------------------------------
+@app.get("/api/admin/staff")
+@require_roles("admin", "manager")
+def list_staff():
+    rows = query_all(
+        """
+        SELECT id, username, full_name, role, is_active, last_login_at, created_at,
+               CASE WHEN pin_hash IS NOT NULL THEN 1 ELSE 0 END AS has_pin
+        FROM staff_users
+        ORDER BY role, full_name
+        """
+    )
+    return jsonify(rows)
+
+
+@app.post("/api/admin/staff")
+@require_roles("admin")
+def create_staff():
+    data = json_body()
+    username = clean_text(data.get("username"), 32).lower()
+    full_name = clean_text(data.get("full_name"), 80)
+    role = clean_text(data.get("role"), 24).lower()
+    password = str(data.get("password") or "")
+    pin = clean_text(data.get("pin"), 12)
+
+    if not USERNAME_RE.match(username):
+        return jsonify(error="Username must be 3-32 characters (letters, numbers, ., _, -)."), 400
+    if len(full_name) < 2:
+        return jsonify(error="Full name is required."), 400
+    if role not in STAFF_ROLES:
+        return jsonify(error="Invalid role selected."), 400
+    if len(password) < 8:
+        return jsonify(error="Password must be at least 8 characters long."), 400
+    if pin and (not pin.isdigit() or not (4 <= len(pin) <= 10)):
+        return jsonify(error="Optional kiosk PIN must be 4-10 digits."), 400
+    if query_one("SELECT id FROM staff_users WHERE lower(username) = ?", (username,)):
+        return jsonify(error="Username is already taken."), 409
+
+    cur = execute(
+        """
+        INSERT INTO staff_users(username, full_name, role, password_hash, pin_hash, is_active, created_at)
+        VALUES(?,?,?,?,?,1,?)
+        """,
+        (
+            username,
+            full_name,
+            role,
+            generate_password_hash(password, method="scrypt"),
+            generate_password_hash(pin, method="scrypt") if pin else None,
+            now_iso(),
+        ),
+    )
+    log_audit("staff_create", "staff_users", str(cur.lastrowid), f"{username} ({role})")
+    return jsonify(
+        query_one(
+            "SELECT id, username, full_name, role, is_active, last_login_at, created_at FROM staff_users WHERE id = ?",
+            (cur.lastrowid,),
+        )
+    ), 201
+
+
+@app.patch("/api/admin/staff/<int:user_id>")
+@require_roles("admin")
+def update_staff(user_id):
+    user = query_one("SELECT * FROM staff_users WHERE id = ?", (user_id,))
+    if not user:
+        return jsonify(error="Staff member not found."), 404
+    data = json_body()
+    full_name = clean_text(data.get("full_name"), 80) if "full_name" in data else user["full_name"]
+    role = clean_text(data.get("role"), 24).lower() if "role" in data else user["role"]
+    is_active = int(bool(data["is_active"])) if "is_active" in data else user["is_active"]
+
+    if role not in STAFF_ROLES:
+        return jsonify(error="Invalid role."), 400
+    if user["role"] == "admin" and (role != "admin" or not is_active):
+        active_admins = query_one(
+            "SELECT COUNT(*) AS cnt FROM staff_users WHERE role = 'admin' AND is_active = 1 AND id != ?",
+            (user_id,),
+        )["cnt"]
+        if active_admins == 0:
+            return jsonify(error="At least one active admin account must remain."), 400
+    if g.staff["id"] == user_id and not is_active:
+        return jsonify(error="You cannot disable your own account."), 400
+
+    pw_hash = user["password_hash"]
+    new_pw = str(data.get("password") or "")
+    if new_pw:
+        if len(new_pw) < 8:
+            return jsonify(error="New password must be at least 8 characters."), 400
+        pw_hash = generate_password_hash(new_pw, method="scrypt")
+
+    pin_hash = user["pin_hash"]
+    if "pin" in data:
+        pin = clean_text(data.get("pin"), 12)
+        if pin == "":
+            pin_hash = None
+        elif pin.isdigit() and 4 <= len(pin) <= 10:
+            pin_hash = generate_password_hash(pin, method="scrypt")
+        else:
+            return jsonify(error="PIN must be 4-10 digits or empty to clear."), 400
+
+    execute(
+        "UPDATE staff_users SET full_name=?, role=?, is_active=?, password_hash=?, pin_hash=? WHERE id=?",
+        (full_name or user["full_name"], role, is_active, pw_hash, pin_hash, user_id),
+    )
+    if not is_active:
+        execute("DELETE FROM staff_sessions WHERE user_id = ?", (user_id,))
+    log_audit("staff_update", "staff_users", str(user_id), f"{user['username']} (role={role}, active={is_active})")
+    return jsonify(
+        query_one(
+            "SELECT id, username, full_name, role, is_active, last_login_at, created_at FROM staff_users WHERE id = ?",
+            (user_id,),
+        )
+    )
+
+
+@app.delete("/api/admin/staff/<int:user_id>")
+@require_roles("admin")
+def delete_staff(user_id):
+    user = query_one("SELECT * FROM staff_users WHERE id = ?", (user_id,))
+    if not user:
+        return jsonify(error="Staff member not found."), 404
+    if g.staff["id"] == user_id:
+        return jsonify(error="You cannot delete your own account."), 400
+    if user["role"] == "admin":
+        active_admins = query_one(
+            "SELECT COUNT(*) AS cnt FROM staff_users WHERE role = 'admin' AND is_active = 1 AND id != ?",
+            (user_id,),
+        )["cnt"]
+        if active_admins == 0:
+            return jsonify(error="Cannot delete the last active admin account."), 400
+    execute("DELETE FROM staff_users WHERE id = ?", (user_id,))
+    log_audit("staff_delete", "staff_users", str(user_id), user["username"])
+    return jsonify(ok=True)
+
+
+@app.get("/api/admin/audit-logs")
+@require_roles("admin", "manager")
+def list_audit_logs():
+    limit = max(1, min(300, to_int(request.args.get("limit"), 100) or 100))
+    return jsonify(query_all("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (limit,)))
+
+
+# ---------------------------------------------------------------------------
+# Bootstrap
+# ---------------------------------------------------------------------------
+generated_pw = init_db()
+print("-------------------------------------------------------", flush=True)
+print(f"TablePilot Pro running on http://{HOST}:{PORT}", flush=True)
+print(f"  Public site:      http://{HOST}:{PORT}/", flush=True)
+print(f"  Customer QR menu: http://{HOST}:{PORT}/menu.html?table=7", flush=True)
+print(f"  Staff dashboard:  http://{HOST}:{PORT}/staff.html", flush=True)
+if generated_pw:
+    print(f"  Initial Admin:    username='admin'  password='{generated_pw}'", flush=True)
+if STAFF_PIN_IS_AUTO:
+    print(f"  Kiosk PIN (temp): {STAFF_PIN}", flush=True)
+else:
+    print("  Kiosk PIN:        using STAFF_PIN env var", flush=True)
+print("-------------------------------------------------------", flush=True)
+
+
+if __name__ == "__main__":
+    app.run(host=HOST, port=PORT, debug=False)

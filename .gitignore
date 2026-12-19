@@ -1,0 +1,23 @@
+.venv/
+__pycache__/
+*.pyc
+*.db
+*.db-wal
+*.db-shm
+.env
+frontend/uploads/*
+!frontend/uploads/.gitkeep
+# Additional security exclusions
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.log
+secrets.json
+credentials.json
+
+# IDE and operating system
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

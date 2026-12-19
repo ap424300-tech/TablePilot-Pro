@@ -1,0 +1,1419 @@
+/* Staff Operations & Admin Management Dashboard */
+const dash = {
+  user: null,
+  tab: "orders",
+  pollTimer: null,
+  soundEnabled: true,
+  audioCtx: null,
+  seenOrderId: 0,
+  seenCallId: 0,
+  firstLoad: true,
+  callsFilter: "open",
+  analyticsRange: 7,
+  categories: [],
+  menu: [],
+  tables: [],
+  orders: [],
+  calls: [],
+  enquiries: [],
+  settings: null,
+};
+
+const TAB_TITLES = {
+  orders: "Live Orders",
+  calls: "Service Calls",
+  tables: "Tables & Floor",
+  qr: "Printable QR Codes",
+  menu: "Menu & Stock",
+  history: "Order History",
+  analytics: "Sales & Order Analytics",
+  enquiries: "Customer Enquiries",
+  staff: "Staff & Permissions",
+  settings: "Restaurant Settings",
+  audit: "Audit Log",
+};
+
+const KANBAN_COLS = ["New", "Accepted", "Preparing", "Ready", "Served"];
+const TABLE_STATUSES = ["Available", "Occupied", "Reserved", "Cleaning", "Disabled"];
+const ENQ_STATUSES = ["New", "Contacted", "Converted", "Closed"];
+const STAFF_ROLES = ["admin", "manager", "kitchen", "waiter"];
+
+const can = (...roles) => dash.user && roles.includes(dash.user.role);
+
+function initAudio() {
+  try {
+    if (!dash.audioCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) dash.audioCtx = new Ctx();
+    }
+    if (dash.audioCtx && dash.audioCtx.state === "suspended") {
+      dash.audioCtx.resume().catch(() => {});
+    }
+  } catch {}
+}
+
+function playAlertTone(freq = 660) {
+  if (!dash.soundEnabled || !dash.audioCtx) return;
+  try {
+    const osc = dash.audioCtx.createOscillator();
+    const gain = dash.audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(freq, dash.audioCtx.currentTime);
+    gain.gain.setValueAtTime(0.08, dash.audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, dash.audioCtx.currentTime + 0.28);
+    osc.connect(gain);
+    gain.connect(dash.audioCtx.destination);
+    osc.start();
+    osc.stop(dash.audioCtx.currentTime + 0.28);
+  } catch {}
+}
+
+function setLiveStatus(online) {
+  const pill = $("#liveIndicator");
+  if (!pill) return;
+  pill.classList.toggle("offline", !online);
+  pill.lastElementChild.textContent = online ? "Live" : "Reconnecting";
+}
+
+function applyRoleVisibility() {
+  $$("[data-roles]").forEach((el) => {
+    const allowed = el.dataset.roles.split(",").map((s) => s.trim());
+    el.hidden = !allowed.includes(dash.user.role);
+  });
+}
+
+function showLogin(errMsg = "") {
+  clearInterval(dash.pollTimer);
+  dash.pollTimer = null;
+  dash.user = null;
+  $("#loginView").hidden = false;
+  $("#dashView").hidden = true;
+  const errEl = $("#loginError");
+  if (errMsg) {
+    errEl.textContent = errMsg;
+    errEl.hidden = false;
+  } else {
+    errEl.hidden = true;
+  }
+}
+
+async function enterDashboard(user) {
+  dash.user = user;
+  dash.firstLoad = true;
+  dash.seenOrderId = 0;
+  dash.seenCallId = 0;
+  $("#loginView").hidden = true;
+  $("#dashView").hidden = false;
+  $("#userName").textContent = user.full_name || user.username;
+  $("#userRole").textContent = user.role;
+  $("#changePwBtn").hidden = user.id === null;
+  $("#qrBaseUrl").value = location.origin;
+
+  applyRoleVisibility();
+  try {
+    const rest = await api("/api/public/restaurant");
+    setCurrencySymbol(rest.currency_symbol);
+    $("#sideRestName").textContent = rest.restaurant_name || "Kesari Cafe";
+  } catch {}
+
+  switchTab("orders");
+  await pollCore();
+  clearInterval(dash.pollTimer);
+  dash.pollTimer = setInterval(() => {
+    pollCore().catch(() => {});
+  }, 4500);
+}
+
+async function switchTab(tab) {
+  dash.tab = tab;
+  $("#pageTitle").textContent = TAB_TITLES[tab] || tab;
+  $$(".nav-item[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  $$(".tab-panel").forEach((p) => (p.hidden = p.id !== `tab-${tab}`));
+  $("#sidebar").classList.remove("open");
+
+  try {
+    if (tab === "orders") await pollCore();
+    else if (tab === "calls") await loadCalls();
+    else if (tab === "tables") await loadTables();
+    else if (tab === "qr") await loadQRCodes();
+    else if (tab === "menu") await loadMenuManager();
+    else if (tab === "history") await loadHistory();
+    else if (tab === "analytics") await loadAnalytics();
+    else if (tab === "enquiries") await loadEnquiries();
+    else if (tab === "staff") await loadStaff();
+    else if (tab === "settings") await loadSettings();
+    else if (tab === "audit") await loadAudit();
+  } catch (err) {
+    if (err.status === 401) return showLogin(err.message);
+    toast(err.message, "error");
+  }
+}
+
+/* ------------------------------------------------------------------
+   Core Live Polling (Summary, Open Orders, Open Calls)
+------------------------------------------------------------------- */
+async function pollCore() {
+  try {
+    const [summary, orders, calls] = await Promise.all([
+      api("/api/admin/summary"),
+      api("/api/orders"),
+      api("/api/calls"),
+    ]);
+    setLiveStatus(true);
+    dash.orders = orders;
+    dash.calls = calls;
+
+    const topOrder = orders.reduce((m, o) => Math.max(m, o.id), 0);
+    const topCall = calls.reduce((m, c) => Math.max(m, c.id), 0);
+    if (!dash.firstLoad) {
+      if (topOrder > dash.seenOrderId) {
+        playAlertTone(720);
+        toast("New order received!", "info");
+      } else if (topCall > dash.seenCallId) {
+        playAlertTone(520);
+        toast("New guest service request!", "warning");
+      }
+    }
+    dash.seenOrderId = Math.max(dash.seenOrderId, topOrder);
+    dash.seenCallId = Math.max(dash.seenCallId, topCall);
+    dash.firstLoad = false;
+
+    // Sidebar badges
+    const bo = $("#badgeOrders");
+    bo.textContent = summary.open;
+    bo.classList.toggle("alert", summary.open > 0);
+    const bc = $("#badgeCalls");
+    bc.textContent = summary.open_calls;
+    bc.classList.toggle("alert", summary.open_calls > 0);
+    const be = $("#badgeEnquiries");
+    if (be) {
+      be.textContent = summary.new_enquiries;
+      be.classList.toggle("alert", summary.new_enquiries > 0);
+    }
+
+    renderOrdersKpis(summary);
+    renderOrdersCallsBanner(calls);
+    renderKanban(orders);
+    if (dash.tab === "calls" && dash.callsFilter === "open") {
+      renderCallsTable(calls);
+    }
+  } catch (err) {
+    if (err.status === 401 || err.status === 429) {
+      showLogin(err.message);
+      return;
+    }
+    setLiveStatus(false);
+  }
+}
+
+function renderOrdersKpis(s) {
+  $("#ordersKpis").innerHTML = `
+    <div class="kpi-card"><div class="kpi-label">Today's Paid Sales</div><div class="kpi-value">${money(s.sales)}</div><div class="kpi-sub">${s.paid_count} settled order${s.paid_count === 1 ? "" : "s"}</div></div>
+    <div class="kpi-card"><div class="kpi-label">Orders Today</div><div class="kpi-value">${s.orders}</div><div class="kpi-sub">${s.cancelled_count} rejected/cancelled</div></div>
+    <div class="kpi-card"><div class="kpi-label">Open Tickets</div><div class="kpi-value" style="color:${s.open ? "var(--brand)" : "inherit"}">${s.open}</div><div class="kpi-sub">Active in kitchen/floor</div></div>
+    <div class="kpi-card"><div class="kpi-label">Avg. Order Value</div><div class="kpi-value">${money(s.avg_order)}</div><div class="kpi-sub">Paid orders today</div></div>
+    <div class="kpi-card"><div class="kpi-label">Tables Occupied</div><div class="kpi-value">${s.occupied_tables}/${s.total_tables}</div><div class="kpi-sub">${s.sold_out} dish${s.sold_out === 1 ? "" : "es"} sold out</div></div>
+  `;
+}
+
+function renderOrdersCallsBanner(calls) {
+  const el = $("#ordersCallsBanner");
+  if (!calls.length) {
+    el.innerHTML = "";
+    return;
+  }
+  const canAct = can("admin", "manager", "waiter");
+  el.innerHTML = calls
+    .map(
+      (c) => `
+      <div class="call-alert">
+        <div>
+          <strong>Table ${c.table_no} · ${esc(c.kind)} request</strong>
+          ${c.note ? `<span style="margin-left:8px;color:#5c3a00">"${esc(c.note)}"</span>` : ""}
+          <small style="margin-left:8px;color:#7a561e">${formatTimeAgo(c.created)} · ${esc(c.status)}</small>
+        </div>
+        ${
+          canAct
+            ? `<div style="display:flex;gap:6px">
+                ${c.status === "Open" ? `<button type="button" class="btn btn-sm" data-call-ack="${c.id}">Acknowledge</button>` : ""}
+                <button type="button" class="btn btn-sm btn-primary" data-call-resolve="${c.id}">Mark done</button>
+              </div>`
+            : ""
+        }
+      </div>
+    `
+    )
+    .join("");
+}
+
+function orderActionsHtml(order) {
+  const btns = [];
+  const role = dash.user.role;
+  const st = order.status;
+
+  if (st === "New") {
+    if (can("admin", "manager", "kitchen", "waiter"))
+      btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-set="${order.id}:Accepted">Accept</button>`);
+    if (can("admin", "manager", "kitchen"))
+      btns.push(`<button type="button" class="btn btn-sm btn-dark" data-order-set="${order.id}:Preparing">Start prep</button>`);
+    btns.push(`<button type="button" class="btn btn-sm btn-danger" data-order-reject="${order.id}:Rejected">Reject</button>`);
+  } else if (st === "Accepted") {
+    if (can("admin", "manager", "kitchen"))
+      btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-set="${order.id}:Preparing">Start prep</button>`);
+    btns.push(`<button type="button" class="btn btn-sm btn-danger" data-order-reject="${order.id}:Cancelled">Cancel</button>`);
+  } else if (st === "Preparing") {
+    if (can("admin", "manager", "kitchen"))
+      btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-set="${order.id}:Ready">Mark ready</button>`);
+    if (role !== "waiter")
+      btns.push(`<button type="button" class="btn btn-sm btn-danger" data-order-reject="${order.id}:Cancelled">Cancel</button>`);
+  } else if (st === "Ready") {
+    if (can("admin", "manager", "waiter")) {
+      btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-set="${order.id}:Served">Mark served</button>`);
+      btns.push(`<button type="button" class="btn btn-sm btn-dark" data-order-pay="${order.id}">Settle paid</button>`);
+    }
+  } else if (st === "Served") {
+    if (can("admin", "manager", "waiter")) {
+      btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-pay="${order.id}">Mark paid</button>`);
+      btns.push(`<button type="button" class="btn btn-sm btn-danger" data-order-reject="${order.id}:Cancelled">Cancel</button>`);
+    }
+  }
+  return btns.join("");
+}
+
+function renderKanban(orders) {
+  $("#kanbanBoard").innerHTML = KANBAN_COLS.map((status) => {
+    const colOrders = orders.filter((o) => o.status === status);
+    return `
+      <div class="kanban-col">
+        <div class="kanban-head">
+          <span>${esc(status)}</span>
+          <span class="status-pill st-${esc(status)}">${colOrders.length}</span>
+        </div>
+        ${
+          colOrders.length
+            ? colOrders
+                .map(
+                  (o) => `
+              <article class="ticket-card">
+                <div class="ticket-top">
+                  <strong>Table ${o.table_no}</strong>
+                  <span style="font-size:11.5px;color:var(--ink-muted)">${formatTimeAgo(o.created)}</span>
+                </div>
+                <div class="ticket-meta">${esc(o.code)}${o.customer_name ? " · " + esc(o.customer_name) : ""}</div>
+                <ul class="ticket-items">
+                  ${o.items.map((it) => `<li><b>${it.qty}×</b> ${esc(it.item_name)}${it.item_notes ? ` <em style="color:var(--warning)">(${esc(it.item_notes)})</em>` : ""}</li>`).join("")}
+                </ul>
+                ${o.notes ? `<div class="ticket-note">Note: ${esc(o.notes)}</div>` : ""}
+                <div class="ticket-total">
+                  <span>${money(o.total)}</span>
+                  <small style="font-weight:600;color:var(--ink-muted)">${esc(o.payment_status)}</small>
+                </div>
+                <div class="ticket-actions">${orderActionsHtml(o)}</div>
+              </article>
+            `
+                )
+                .join("")
+            : `<div style="font-size:12.5px;color:var(--ink-muted);text-align:center;padding:24px 8px">No orders</div>`
+        }
+      </div>
+    `;
+  }).join("");
+}
+
+function openRejectModal(orderId, statusWord) {
+  openModal({
+    title: `${statusWord} order`,
+    bodyHtml: `
+      <div class="field">
+        <label for="rejectReason">Reason shown to guest &amp; logged in history</label>
+        <input class="input" id="rejectReason" maxlength="180" placeholder="${statusWord === "Rejected" ? "e.g. Ingredient out of stock" : "e.g. Guest cancelled request"}" value="${statusWord === "Rejected" ? "Item temporarily unavailable" : ""}">
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-modal-close>Back</button>
+        <button type="button" class="btn btn-danger" id="confirmRejectBtn">${esc(statusWord)} order</button>
+      </div>
+    `,
+    onMount(el, close) {
+      el.querySelector("#confirmRejectBtn").onclick = async () => {
+        try {
+          await api(`/api/orders/${orderId}`, "PATCH", {
+            status: statusWord,
+            rejection_reason: el.querySelector("#rejectReason").value.trim(),
+          });
+          toast(`Order marked ${statusWord.toLowerCase()}.`, "info");
+          close();
+          await pollCore();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    },
+  });
+}
+
+function openPayModal(orderId) {
+  openModal({
+    title: "Settle & mark order paid",
+    bodyHtml: `
+      <div class="field">
+        <label for="payMethod">Payment method</label>
+        <select class="select" id="payMethod">
+          <option value="UPI">UPI</option>
+          <option value="Cash">Cash</option>
+          <option value="Card">Card</option>
+          <option value="Other">Other</option>
+        </select>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-modal-close>Cancel</button>
+        <button type="button" class="btn btn-primary" id="confirmPayBtn">Confirm payment</button>
+      </div>
+    `,
+    onMount(el, close) {
+      el.querySelector("#confirmPayBtn").onclick = async () => {
+        try {
+          await api(`/api/orders/${orderId}`, "PATCH", {
+            status: "Paid",
+            payment_method: el.querySelector("#payMethod").value,
+          });
+          toast("Order marked Paid.", "success");
+          close();
+          await pollCore();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    },
+  });
+}
+
+/* ------------------------------------------------------------------
+   Service Calls Tab
+------------------------------------------------------------------- */
+async function loadCalls() {
+  const qs = dash.callsFilter === "all" ? "?status=all" : "";
+  const rows = await api(`/api/calls${qs}`);
+  renderCallsTable(rows);
+}
+
+function renderCallsTable(rows) {
+  const canAct = can("admin", "manager", "waiter");
+  if (!rows.length) {
+    $("#callsTable").innerHTML = `<div class="empty-state" style="border:0"><strong>No service requests</strong>Guest calls will appear here live.</div>`;
+    return;
+  }
+  $("#callsTable").innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>Table</th><th>Type</th><th>Note</th><th>Status</th><th>Requested</th><th>Resolved by</th><th>Actions</th></tr></thead>
+      <tbody>
+        ${rows
+          .map(
+            (c) => `
+          <tr>
+            <td><strong>Table ${c.table_no}</strong></td>
+            <td>${esc(c.kind)}</td>
+            <td>${esc(c.note || "—")}</td>
+            <td><span class="status-pill st-${esc(c.status)}">${esc(c.status)}</span></td>
+            <td>${formatDateTime(c.created)}</td>
+            <td>${esc(c.resolved_by || "—")}</td>
+            <td>
+              ${
+                canAct && c.status !== "Resolved"
+                  ? `<div style="display:flex;gap:6px">
+                      ${c.status === "Open" ? `<button type="button" class="btn btn-sm" data-call-ack="${c.id}">Ack</button>` : ""}
+                      <button type="button" class="btn btn-sm btn-primary" data-call-resolve="${c.id}">Resolve</button>
+                    </div>`
+                  : "—"
+              }
+            </td>
+          </tr>
+        `
+          )
+          .join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+/* ------------------------------------------------------------------
+   Tables & Floor Tab
+------------------------------------------------------------------- */
+async function loadTables() {
+  const tables = await api("/api/tables");
+  dash.tables = tables;
+  const zones = ["All", ...new Set(tables.map((t) => t.zone || "Main Hall"))];
+  const sel = $("#zoneFilter");
+  const curZone = sel.value || "All";
+  sel.innerHTML = zones.map((z) => `<option value="${esc(z)}" ${z === curZone ? "selected" : ""}>${esc(z)}</option>`).join("");
+  renderTables();
+}
+
+function renderTables() {
+  const zone = $("#zoneFilter").value || "All";
+  const list = zone === "All" ? dash.tables : dash.tables.filter((t) => (t.zone || "Main Hall") === zone);
+  const occupied = dash.tables.filter((t) => t.status === "Occupied").length;
+  $("#tablesMeta").textContent = `${dash.tables.length} tables · ${occupied} occupied`;
+  const isMgr = can("admin", "manager");
+  const canStatus = can("admin", "manager", "waiter");
+
+  $("#floorGrid").innerHTML = list
+    .map(
+      (t) => `
+      <div class="floor-card ${esc(t.status)}">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <strong style="font-size:16px">${esc(t.label || "Table " + t.table_number)}</strong>
+          <span class="status-pill st-${esc(t.status)}">${esc(t.status)}</span>
+        </div>
+        <div style="font-size:12.5px;color:var(--ink-muted)">#${t.table_number} · ${esc(t.zone)} · ${t.capacity} seats</div>
+        <div style="font-size:13px">
+          ${t.open_orders ? `<strong>${t.open_orders}</strong> open (${money(t.open_amount)})` : "No active orders"}
+          ${t.open_calls ? ` · <span style="color:var(--warning);font-weight:700">${t.open_calls} call(s)</span>` : ""}
+        </div>
+        ${
+          canStatus
+            ? `<select class="select" data-table-status="${t.id}" aria-label="Table status" style="padding:6px 8px;font-size:12.5px">
+                ${TABLE_STATUSES.map((s) => `<option value="${s}" ${s === t.status ? "selected" : ""}>${s}</option>`).join("")}
+              </select>`
+            : ""
+        }
+        ${
+          isMgr
+            ? `<div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm" data-table-edit="${t.id}">Edit</button>
+                <button type="button" class="btn btn-sm" data-table-qr="${t.id}">Rotate QR</button>
+                <button type="button" class="btn btn-sm btn-danger" data-table-del="${t.id}">Delete</button>
+              </div>`
+            : ""
+        }
+      </div>
+    `
+    )
+    .join("");
+}
+
+function openTableModal(table = null) {
+  const isEdit = Boolean(table);
+  openModal({
+    title: isEdit ? `Edit ${table.label}` : "Add new table",
+    bodyHtml: `
+      <form id="tableForm">
+        <div class="form-grid">
+          <div class="field"><label>Table number *</label><input class="input" name="table_number" type="number" min="1" max="500" value="${isEdit ? table.table_number : ""}" ${isEdit ? "disabled" : "required"}></div>
+          <div class="field"><label>Capacity (seats)</label><input class="input" name="capacity" type="number" min="1" max="50" value="${isEdit ? table.capacity : 4}" required></div>
+          <div class="field"><label>Label</label><input class="input" name="label" value="${esc(isEdit ? table.label : "")}" placeholder="e.g. Window 01"></div>
+          <div class="field"><label>Zone</label><input class="input" name="zone" value="${esc(isEdit ? table.zone : "Main Hall")}" placeholder="Main Hall / Patio"></div>
+        </div>
+        <div class="field">
+          <label>Status</label>
+          <select class="select" name="status">
+            ${TABLE_STATUSES.map((s) => `<option value="${s}" ${(isEdit ? table.status : "Available") === s ? "selected" : ""}>${s}</option>`).join("")}
+          </select>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">${isEdit ? "Save changes" : "Create table"}</button>
+        </div>
+      </form>
+    `,
+    onMount(el, close) {
+      el.querySelector("#tableForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        try {
+          if (isEdit) await api(`/api/tables/${table.id}`, "PATCH", fd);
+          else await api("/api/tables", "POST", fd);
+          toast(isEdit ? "Table updated." : "Table added.", "success");
+          close();
+          await loadTables();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    },
+  });
+}
+
+/* ------------------------------------------------------------------
+   QR Codes Tab (Local backend-generated SVG)
+------------------------------------------------------------------- */
+async function loadQRCodes() {
+  const tables = await api("/api/tables");
+  dash.tables = tables;
+  const base = ($("#qrBaseUrl").value || location.origin).replace(/\/$/, "");
+  const secure = $("#qrIncludeToken").checked ? "1" : "0";
+  const active = tables.filter((t) => t.is_active && t.status !== "Disabled");
+  $("#qrGrid").innerHTML = active
+    .map((t) => {
+      const svgUrl = `/api/tables/${t.id}/qr.svg?base=${encodeURIComponent(base)}&secure=${secure}&_=${Date.now()}`;
+      const guestHref = `${base}/menu.html?table=${t.table_number}${secure === "1" ? "&t=" + encodeURIComponent(t.qr_token) : ""}`;
+      return `
+        <article class="qr-card">
+          <strong>${esc(t.label || "Table " + t.table_number)}</strong>
+          <small>${esc(t.zone)} · Scan to order</small>
+          <img src="${esc(svgUrl)}" alt="QR code for Table ${t.table_number}">
+          <div class="noprint" style="display:flex;gap:6px;justify-content:center;margin-top:6px">
+            <a class="btn btn-sm" href="${esc(guestHref)}" target="_blank" rel="noopener">Open</a>
+            <a class="btn btn-sm" href="${esc(svgUrl)}" download="table-${t.table_number}-qr.svg">SVG</a>
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+}
+
+/* ------------------------------------------------------------------
+   Menu & Categories Tab
+------------------------------------------------------------------- */
+async function loadMenuManager() {
+  const [cats, items] = await Promise.all([
+    can("admin", "manager") ? api("/api/categories/manage") : api("/api/categories"),
+    api("/api/menu/manage"),
+  ]);
+  dash.categories = cats;
+  dash.menu = items;
+  const catSel = $("#menuCatFilter");
+  const prev = catSel.value || "All";
+  catSel.innerHTML =
+    `<option value="All">All categories</option>` +
+    cats.map((c) => `<option value="${esc(c.name)}" ${c.name === prev ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+  renderMenuTable();
+}
+
+function renderMenuTable() {
+  const q = ($("#menuSearch").value || "").trim().toLowerCase();
+  const cat = $("#menuCatFilter").value || "All";
+  const rows = dash.menu.filter((m) => {
+    if (cat !== "All" && m.category !== cat) return false;
+    if (q && !`${m.name} ${m.description} ${m.category}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const isMgr = can("admin", "manager");
+  const canToggle = can("admin", "manager", "kitchen");
+
+  if (!rows.length) {
+    $("#menuTable").innerHTML = `<div class="empty-state" style="border:0"><strong>No matching dishes</strong></div>`;
+    return;
+  }
+
+  $("#menuTable").innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>Dish</th><th>Category</th><th>Price</th><th>Dietary</th><th>Prep</th><th>Availability</th><th>Actions</th></tr></thead>
+      <tbody>
+        ${rows
+          .map(
+            (m) => `
+          <tr>
+            <td>
+              <div style="display:flex;align-items:center;gap:10px">
+                <div class="mini-thumb">${m.image_url ? `<img src="${esc(m.image_url)}" alt="">` : esc(m.icon || "🍽️")}</div>
+                <div>
+                  <strong>${esc(m.name)}</strong>
+                  ${m.is_featured ? `<span class="badge badge-featured" style="margin-left:4px">Popular</span>` : ""}
+                  <div style="font-size:12px;color:var(--ink-muted);max-width:280px">${esc(m.description || "")}</div>
+                </div>
+              </div>
+            </td>
+            <td>${esc(m.category)}</td>
+            <td><strong>${money(m.price)}</strong></td>
+            <td>
+              <div style="display:flex;flex-wrap:wrap;gap:4px">
+                <span class="badge ${m.is_veg ? "badge-veg" : "badge-spicy"}">${m.is_veg ? "Veg" : "Non-veg"}</span>
+                ${m.is_vegan ? `<span class="badge badge-vegan">Vegan</span>` : ""}
+                ${m.is_gluten_free ? `<span class="badge badge-gf">GF</span>` : ""}
+                ${m.spicy ? `<span class="badge badge-spicy">🌶️${m.spicy > 1 ? "🌶️" : ""}</span>` : ""}
+              </div>
+            </td>
+            <td>${m.prep_time_min || 15}m</td>
+            <td>
+              ${
+                canToggle
+                  ? `<button type="button" class="btn btn-sm ${m.available ? "btn-primary" : "btn-danger"}" data-stock="${m.id}:${m.available ? 0 : 1}">${m.available ? "Available" : "Sold out"}</button>`
+                  : `<span class="status-pill ${m.available ? "st-Available" : "st-Disabled"}">${m.available ? "Available" : "Sold out"}</span>`
+              }
+            </td>
+            <td>
+              ${
+                isMgr
+                  ? `<div style="display:flex;gap:6px">
+                      <button type="button" class="btn btn-sm" data-dish-edit="${m.id}">Edit</button>
+                      <button type="button" class="btn btn-sm btn-danger" data-dish-del="${m.id}">Delete</button>
+                    </div>`
+                  : "—"
+              }
+            </td>
+          </tr>
+        `
+          )
+          .join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+function openDishModal(dish = null) {
+  const isEdit = Boolean(dish);
+  const d = dish || {
+    name: "",
+    category_id: dash.categories[0]?.id || "",
+    price: 150,
+    description: "",
+    icon: "🍽️",
+    image_url: "",
+    spicy: 0,
+    is_veg: 1,
+    is_vegan: 0,
+    is_gluten_free: 0,
+    is_featured: 0,
+    allergens: "",
+    prep_time_min: 15,
+    calories: "",
+    sort_order: 0,
+    available: 1,
+  };
+
+  openModal({
+    title: isEdit ? `Edit dish — ${d.name}` : "Add new dish",
+    wide: true,
+    bodyHtml: `
+      <form id="dishForm">
+        <div class="form-grid">
+          <div class="field"><label>Dish name *</label><input class="input" name="name" value="${esc(d.name)}" required maxlength="80"></div>
+          <div class="field"><label>Category *</label>
+            <select class="select" name="category_id" required>
+              ${dash.categories.map((c) => `<option value="${c.id}" ${c.id === d.category_id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field"><label>Price *</label><input class="input" name="price" type="number" min="0" value="${esc(d.price)}" required></div>
+          <div class="field"><label>Prep time (minutes)</label><input class="input" name="prep_time_min" type="number" min="1" max="180" value="${esc(d.prep_time_min || 15)}"></div>
+          <div class="field"><label>Emoji icon (fallback)</label><input class="input" name="icon" maxlength="8" value="${esc(d.icon || "🍽️")}"></div>
+          <div class="field"><label>Spice level</label>
+            <select class="select" name="spicy">
+              <option value="0" ${d.spicy == 0 ? "selected" : ""}>Mild / None</option>
+              <option value="1" ${d.spicy == 1 ? "selected" : ""}>Medium spicy</option>
+              <option value="2" ${d.spicy == 2 ? "selected" : ""}>Extra spicy</option>
+            </select>
+          </div>
+          <div class="field"><label>Allergens</label><input class="input" name="allergens" maxlength="160" placeholder="e.g. Dairy, Nuts, Gluten" value="${esc(d.allergens || "")}"></div>
+          <div class="field"><label>Calories (optional)</label><input class="input" name="calories" type="number" min="0" max="10000" value="${esc(d.calories ?? "")}"></div>
+        </div>
+        <div class="field"><label>Description</label><textarea class="textarea" name="description" maxlength="280">${esc(d.description || "")}</textarea></div>
+        <div class="field">
+          <label>Food photo (upload PNG/JPG/WEBP or paste URL)</label>
+          <input class="input" name="image_url" id="dishImgUrl" placeholder="/images/paneer-tikka.jpg" value="${esc(d.image_url || "")}">
+          <div class="upload-preview">
+            <img id="dishImgPreview" src="${esc(d.image_url || "")}" ${d.image_url ? "" : "hidden"} alt="Preview">
+            <input type="file" id="dishImgFile" accept="image/png,image/jpeg,image/webp">
+          </div>
+        </div>
+        <div class="check-row">
+          <label class="check-label"><input type="checkbox" name="is_veg" ${d.is_veg ? "checked" : ""}> Vegetarian</label>
+          <label class="check-label"><input type="checkbox" name="is_vegan" ${d.is_vegan ? "checked" : ""}> Vegan</label>
+          <label class="check-label"><input type="checkbox" name="is_gluten_free" ${d.is_gluten_free ? "checked" : ""}> Gluten-free</label>
+          <label class="check-label"><input type="checkbox" name="is_featured" ${d.is_featured ? "checked" : ""}> Featured</label>
+          <label class="check-label"><input type="checkbox" name="available" ${d.available ? "checked" : ""}> Available</label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">${isEdit ? "Save dish" : "Create dish"}</button>
+        </div>
+      </form>
+    `,
+    onMount(el, close) {
+      const fileInput = el.querySelector("#dishImgFile");
+      const urlInput = el.querySelector("#dishImgUrl");
+      const preview = el.querySelector("#dishImgPreview");
+
+      urlInput.oninput = () => {
+        if (urlInput.value.trim()) {
+          preview.src = urlInput.value.trim();
+          preview.hidden = false;
+        } else {
+          preview.hidden = true;
+        }
+      };
+
+      fileInput.onchange = async () => {
+        const f = fileInput.files[0];
+        if (!f) return;
+        const fd = new FormData();
+        fd.append("image", f);
+        try {
+          toast("Uploading image…", "info");
+          const res = await api("/api/uploads/menu-image", "POST", fd);
+          urlInput.value = res.image_url;
+          preview.src = res.image_url;
+          preview.hidden = false;
+          toast("Image uploaded!", "success");
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+
+      el.querySelector("#dishForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const form = e.target;
+        const payload = {
+          name: form.name.value,
+          category_id: Number(form.category_id.value),
+          price: Number(form.price.value),
+          prep_time_min: Number(form.prep_time_min.value || 15),
+          icon: form.icon.value || "🍽️",
+          spicy: Number(form.spicy.value || 0),
+          allergens: form.allergens.value,
+          calories: form.calories.value ? Number(form.calories.value) : null,
+          description: form.description.value,
+          image_url: form.image_url.value,
+          is_veg: form.is_veg.checked,
+          is_vegan: form.is_vegan.checked,
+          is_gluten_free: form.is_gluten_free.checked,
+          is_featured: form.is_featured.checked,
+          available: form.available.checked,
+        };
+        try {
+          if (isEdit) await api(`/api/menu/${dish.id}`, "PATCH", payload);
+          else await api("/api/menu", "POST", payload);
+          toast(isEdit ? "Dish updated." : "Dish added.", "success");
+          close();
+          await loadMenuManager();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    },
+  });
+}
+
+function openCategoriesModal() {
+  openModal({
+    title: "Manage menu categories",
+    wide: true,
+    bodyHtml: `
+      <form id="addCatForm" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+        <input class="input" name="name" placeholder="Category name" required style="flex:1;min-width:150px">
+        <input class="input" name="icon" placeholder="Icon" value="🍽️" style="width:70px">
+        <input class="input" name="sort_order" type="number" placeholder="Order" value="10" style="width:82px">
+        <button class="btn btn-primary btn-sm" type="submit">+ Add</button>
+      </form>
+      <div id="catsList" class="table-wrap"></div>
+    `,
+    onMount(el) {
+      const renderCats = () => {
+        el.querySelector("#catsList").innerHTML = `
+          <table class="data-table">
+            <thead><tr><th>Icon</th><th>Name</th><th>Items</th><th>Order</th><th>Active</th><th>Delete</th></tr></thead>
+            <tbody>
+              ${dash.categories
+                .map(
+                  (c) => `
+                <tr>
+                  <td>${esc(c.icon || "🍽️")}</td>
+                  <td><strong>${esc(c.name)}</strong></td>
+                  <td>${c.item_count || 0}</td>
+                  <td>${c.sort_order ?? 0}</td>
+                  <td><button type="button" class="btn btn-sm" data-cat-toggle="${c.id}:${c.is_active ? 0 : 1}">${c.is_active ? "Active" : "Hidden"}</button></td>
+                  <td><button type="button" class="btn btn-sm btn-danger" data-cat-del="${c.id}">Delete</button></td>
+                </tr>
+              `
+                )
+                .join("")}
+            </tbody>
+          </table>
+        `;
+      };
+      renderCats();
+
+      el.querySelector("#addCatForm").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await api("/api/categories", "POST", Object.fromEntries(new FormData(e.target)));
+          e.target.reset();
+          await loadMenuManager();
+          renderCats();
+          toast("Category created.", "success");
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+
+      el.addEventListener("click", async (e) => {
+        const tog = e.target.closest("[data-cat-toggle]");
+        if (tog) {
+          const [id, val] = tog.dataset.catToggle.split(":");
+          try {
+            await api(`/api/categories/${id}`, "PATCH", { is_active: Number(val) === 1 });
+            await loadMenuManager();
+            renderCats();
+          } catch (err) {
+            toast(err.message, "error");
+          }
+          return;
+        }
+        const del = e.target.closest("[data-cat-del]");
+        if (del) {
+          try {
+            await api(`/api/categories/${del.dataset.catDel}`, "DELETE");
+            await loadMenuManager();
+            renderCats();
+            toast("Category deleted.", "success");
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        }
+      });
+    },
+  });
+}
+
+/* ------------------------------------------------------------------
+   Order History & CSV Export
+------------------------------------------------------------------- */
+async function loadHistory() {
+  const params = new URLSearchParams();
+  const q = $("#histSearch").value.trim();
+  const st = $("#histStatus").value;
+  const from = $("#histFrom").value;
+  const to = $("#histTo").value;
+  if (q) params.set("q", q);
+  if (st) params.set("status", st);
+  if (from) params.set("from", from);
+  if (to) params.set("to", to);
+
+  const exportBtn = $("#histExportBtn");
+  if (exportBtn) exportBtn.href = `/api/orders/export.csv?${params.toString()}`;
+
+  const rows = await api(`/api/orders/history?${params.toString()}`);
+  if (!rows.length) {
+    $("#historyTable").innerHTML = `<div class="empty-state" style="border:0"><strong>No orders found</strong>Try adjusting your date or status filter.</div>`;
+    return;
+  }
+  $("#historyTable").innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>Code</th><th>Table</th><th>Items</th><th>Total</th><th>Status</th><th>Payment</th><th>Created</th><th>Handled by</th></tr></thead>
+      <tbody>
+        ${rows
+          .map(
+            (o) => `
+          <tr>
+            <td><strong>${esc(o.code)}</strong></td>
+            <td>Table ${o.table_no}</td>
+            <td style="max-width:260px;font-size:12.5px">${o.items.map((it) => `${it.qty}× ${esc(it.item_name)}`).join(", ")}</td>
+            <td><strong>${money(o.total)}</strong></td>
+            <td><span class="status-pill st-${esc(o.status)}">${esc(o.status)}</span></td>
+            <td>${esc(o.payment_method || o.payment_status)}</td>
+            <td>${formatDateTime(o.created)}</td>
+            <td>${esc(o.handled_by || "—")}</td>
+          </tr>
+        `
+          )
+          .join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+/* ------------------------------------------------------------------
+   Analytics Tab (Pure SVG Charts)
+------------------------------------------------------------------- */
+async function loadAnalytics() {
+  const data = await api(`/api/admin/analytics?days=${dash.analyticsRange}`);
+  const ov = data.overview;
+  $("#analyticsKpis").innerHTML = `
+    <div class="kpi-card"><div class="kpi-label">Paid Revenue</div><div class="kpi-value">${money(ov.revenue)}</div><div class="kpi-sub">Last ${data.days} days</div></div>
+    <div class="kpi-card"><div class="kpi-label">Total Orders</div><div class="kpi-value">${ov.total_orders}</div><div class="kpi-sub">${ov.paid_orders} paid · ${ov.cancelled_orders} cancelled</div></div>
+    <div class="kpi-card"><div class="kpi-label">Avg. Order Value</div><div class="kpi-value">${money(ov.avg_order_value)}</div><div class="kpi-sub">Per settled bill</div></div>
+    <div class="kpi-card"><div class="kpi-label">Tax Collected</div><div class="kpi-value">${money(ov.tax_collected)}</div><div class="kpi-sub">GST on settled orders</div></div>
+  `;
+
+  const maxRev = Math.max(1, ...data.daily.map((d) => d.revenue));
+  const dailySvg = (() => {
+    const w = 520;
+    const h = 210;
+    const padL = 38;
+    const padB = 26;
+    const plotW = w - padL - 10;
+    const plotH = h - padB - 16;
+    const bw = Math.max(4, plotW / data.daily.length - 4);
+    const bars = data.daily
+      .map((d, i) => {
+        const bh = Math.round((d.revenue / maxRev) * plotH);
+        const x = padL + i * (plotW / data.daily.length) + 2;
+        const y = 12 + plotH - bh;
+        const lbl = d.day.slice(5);
+        const showLbl = data.daily.length <= 14 || i % Math.ceil(data.daily.length / 8) === 0;
+        return `
+          <rect x="${x.toFixed(1)}" y="${y}" width="${bw.toFixed(1)}" height="${bh}" rx="3" fill="${d.revenue ? "#d95b16" : "#eadecf"}">
+            <title>${d.day}: ${money(d.revenue)} (${d.orders} orders)</title>
+          </rect>
+          ${showLbl ? `<text x="${(x + bw / 2).toFixed(1)}" y="${h - 8}" font-size="9.5" fill="#788292" text-anchor="middle">${lbl}</text>` : ""}
+        `;
+      })
+      .join("");
+    return `<svg class="svg-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Daily revenue chart">
+      <line x1="${padL}" y1="12" x2="${padL}" y2="${12 + plotH}" stroke="#eadecf"/>
+      <line x1="${padL}" y1="${12 + plotH}" x2="${w - 8}" y2="${12 + plotH}" stroke="#eadecf"/>
+      <text x="4" y="20" font-size="9.5" fill="#788292">${money(maxRev)}</text>
+      <text x="4" y="${12 + plotH}" font-size="9.5" fill="#788292">0</text>
+      ${bars}
+    </svg>`;
+  })();
+
+  const barList = (items, labelKey, valueKey, fmt, cls = "") => {
+    if (!items.length) return `<p style="color:var(--ink-muted);font-size:13px">No data in this date range yet.</p>`;
+    const mx = Math.max(1, ...items.map((x) => x[valueKey]));
+    return `<div class="bar-list">${items
+      .map(
+        (x) => `
+      <div class="bar-row">
+        <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x[labelKey])}</span>
+        <div class="bar-track"><div class="bar-fill ${cls}" style="width:${Math.round((x[valueKey] / mx) * 100)}%"></div></div>
+        <strong>${fmt(x)}</strong>
+      </div>
+    `
+      )
+      .join("")}</div>`;
+  };
+
+  $("#analyticsCharts").innerHTML = `
+    <div class="chart-card"><h3>Daily Paid Revenue</h3>${dailySvg}</div>
+    <div class="chart-card"><h3>Top Selling Dishes</h3>${barList(data.top_dishes, "name", "qty", (x) => `${x.qty} (${money(x.revenue)})`)}</div>
+    <div class="chart-card"><h3>Revenue by Category</h3>${barList(data.category_revenue, "category", "revenue", (x) => money(x.revenue), "navy")}</div>
+    <div class="chart-card"><h3>Payment Methods</h3>${barList(data.payment_breakdown, "method", "revenue", (x) => `${money(x.revenue)} (${x.count})`, "green")}</div>
+    <div class="chart-card"><h3>Orders by Status</h3>${barList(data.status_breakdown, "status", "count", (x) => String(x.count))}</div>
+    <div class="chart-card"><h3>Peak Order Hours (UTC)</h3>${barList(data.peak_hours.map((p) => ({ ...p, lbl: p.hour + ":00" })), "lbl", "orders", (x) => String(x.orders), "navy")}</div>
+  `;
+}
+
+/* ------------------------------------------------------------------
+   Enquiries Tab
+------------------------------------------------------------------- */
+async function loadEnquiries() {
+  const st = $("#enqStatusFilter").value;
+  const rows = await api(`/api/enquiries${st ? "?status=" + encodeURIComponent(st) : ""}`);
+  dash.enquiries = rows;
+  if (!rows.length) {
+    $("#enquiriesTable").innerHTML = `<div class="empty-state" style="border:0"><strong>No enquiries yet</strong>Callback submissions from the website will show up here.</div>`;
+    return;
+  }
+  $("#enquiriesTable").innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>Contact</th><th>Restaurant</th><th>Interest</th><th>Status</th><th>Date</th><th>Actions</th></tr></thead>
+      <tbody>
+        ${rows
+          .map(
+            (l) => `
+          <tr>
+            <td><strong>${esc(l.name)}</strong><div style="font-size:12px;color:var(--ink-muted)">${esc(l.phone)}${l.email ? " · " + esc(l.email) : ""}</div></td>
+            <td>${esc(l.business || "—")}</td>
+            <td>${esc(l.interest)}${l.message ? `<div style="font-size:12px;color:var(--ink-muted)">${esc(l.message)}</div>` : ""}</td>
+            <td>
+              <select class="select" data-enq-status="${l.id}" style="padding:5px 8px;font-size:12.5px">
+                ${ENQ_STATUSES.map((s) => `<option value="${s}" ${s === l.status ? "selected" : ""}>${s}</option>`).join("")}
+              </select>
+            </td>
+            <td>${formatDateTime(l.created)}</td>
+            <td><button type="button" class="btn btn-sm btn-danger" data-enq-del="${l.id}">Delete</button></td>
+          </tr>
+        `
+          )
+          .join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+/* ------------------------------------------------------------------
+   Staff Management Tab
+------------------------------------------------------------------- */
+async function loadStaff() {
+  const rows = await api("/api/admin/staff");
+  const isAdmin = can("admin");
+  $("#staffTable").innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>PIN Set</th><th>Status</th><th>Last login</th><th>Actions</th></tr></thead>
+      <tbody>
+        ${rows
+          .map(
+            (u) => `
+          <tr>
+            <td><strong>${esc(u.full_name)}</strong></td>
+            <td>${esc(u.username)}</td>
+            <td><span class="role-tag">${esc(u.role)}</span></td>
+            <td>${u.has_pin ? "Yes" : "No"}</td>
+            <td><span class="status-pill ${u.is_active ? "st-active" : "st-inactive"}">${u.is_active ? "Active" : "Disabled"}</span></td>
+            <td>${formatDateTime(u.last_login_at)}</td>
+            <td>
+              ${
+                isAdmin
+                  ? `<div style="display:flex;gap:6px">
+                      <button type="button" class="btn btn-sm" data-staff-edit='${esc(JSON.stringify(u))}'>Edit</button>
+                      <button type="button" class="btn btn-sm btn-danger" data-staff-del="${u.id}">Delete</button>
+                    </div>`
+                  : "View only"
+              }
+            </td>
+          </tr>
+        `
+          )
+          .join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+function openStaffModal(user = null) {
+  const isEdit = Boolean(user);
+  openModal({
+    title: isEdit ? `Edit staff — ${user.username}` : "Add staff member",
+    bodyHtml: `
+      <form id="staffForm">
+        <div class="form-grid">
+          <div class="field"><label>Username *</label><input class="input" name="username" value="${esc(isEdit ? user.username : "")}" ${isEdit ? "disabled" : "required"} minlength="3" maxlength="32"></div>
+          <div class="field"><label>Full name *</label><input class="input" name="full_name" value="${esc(isEdit ? user.full_name : "")}" required maxlength="80"></div>
+          <div class="field"><label>Role *</label>
+            <select class="select" name="role">
+              ${STAFF_ROLES.map((r) => `<option value="${r}" ${(isEdit ? user.role : "waiter") === r ? "selected" : ""}>${r}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field"><label>${isEdit ? "New password (optional)" : "Password (min 8 chars) *"}</label><input class="input" name="password" type="password" minlength="8" ${isEdit ? "" : "required"}></div>
+          <div class="field"><label>Optional kiosk PIN (4-10 digits)</label><input class="input" name="pin" type="password" inputmode="numeric" placeholder="${isEdit ? "Leave blank to keep/clear" : "Optional"}"></div>
+        </div>
+        ${isEdit ? `<div class="check-row"><label class="check-label"><input type="checkbox" name="is_active" ${user.is_active ? "checked" : ""}> Account active</label></div>` : ""}
+        <div class="modal-actions">
+          <button type="button" class="btn" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">${isEdit ? "Save changes" : "Create account"}</button>
+        </div>
+      </form>
+    `,
+    onMount(el, close) {
+      el.querySelector("#staffForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const f = e.target;
+        const payload = {
+          full_name: f.full_name.value,
+          role: f.role.value,
+        };
+        if (!isEdit) payload.username = f.username.value;
+        if (f.password.value) payload.password = f.password.value;
+        if (!isEdit && f.pin.value) payload.pin = f.pin.value;
+        else if (isEdit && f.pin.value) payload.pin = f.pin.value;
+        if (isEdit) payload.is_active = f.is_active.checked;
+        try {
+          if (isEdit) await api(`/api/admin/staff/${user.id}`, "PATCH", payload);
+          else await api("/api/admin/staff", "POST", payload);
+          toast(isEdit ? "Staff updated." : "Staff account created.", "success");
+          close();
+          await loadStaff();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    },
+  });
+}
+
+/* ------------------------------------------------------------------
+   Settings & Audit Log
+------------------------------------------------------------------- */
+async function loadSettings() {
+  const s = await api("/api/admin/settings");
+  dash.settings = s;
+  const form = $("#settingsForm");
+  for (const [k, v] of Object.entries(s)) {
+    const field = form.elements[k];
+    if (!field) continue;
+    if (field.type === "checkbox") field.checked = v === "1";
+    else field.value = v;
+  }
+}
+
+async function loadAudit() {
+  const rows = await api("/api/admin/audit-logs?limit=150");
+  if (!rows.length) {
+    $("#auditTable").innerHTML = `<div class="empty-state" style="border:0"><strong>No audit entries yet</strong></div>`;
+    return;
+  }
+  $("#auditTable").innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>Time</th><th>Actor</th><th>Role</th><th>Action</th><th>Entity</th><th>Details</th><th>IP</th></tr></thead>
+      <tbody>
+        ${rows
+          .map(
+            (r) => `
+          <tr>
+            <td style="white-space:nowrap">${formatDateTime(r.created_at)}</td>
+            <td><strong>${esc(r.actor_name)}</strong></td>
+            <td><span class="role-tag">${esc(r.actor_role)}</span></td>
+            <td>${esc(r.action)}</td>
+            <td>${esc(r.entity_type)}${r.entity_id ? ` #${esc(r.entity_id)}` : ""}</td>
+            <td style="max-width:280px">${esc(r.details)}</td>
+            <td style="font-size:12px;color:var(--ink-muted)">${esc(r.ip_address)}</td>
+          </tr>
+        `
+          )
+          .join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+function openChangePasswordModal() {
+  openModal({
+    title: "Change your password",
+    bodyHtml: `
+      <form id="cpwForm">
+        <div class="field"><label>Current password</label><input class="input" name="current_password" type="password" required></div>
+        <div class="field"><label>New password (min 8 chars)</label><input class="input" name="new_password" type="password" minlength="8" required></div>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Update password</button>
+        </div>
+      </form>
+    `,
+    onMount(el, close) {
+      el.querySelector("#cpwForm").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await api("/api/auth/change-password", "POST", Object.fromEntries(new FormData(e.target)));
+          toast("Password updated successfully.", "success");
+          close();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    },
+  });
+}
+
+/* ------------------------------------------------------------------
+   Global Event Bindings
+------------------------------------------------------------------- */
+$$("[data-login-mode]").forEach((tab) => {
+  tab.onclick = () => {
+    $$("[data-login-mode]").forEach((b) => b.classList.toggle("active", b === tab));
+    const isPin = tab.dataset.loginMode === "pin";
+    $("#accountLoginForm").hidden = isPin;
+    $("#pinLoginForm").hidden = !isPin;
+    $("#loginError").hidden = true;
+  };
+});
+
+async function handleLogin(payload) {
+  initAudio();
+  const errEl = $("#loginError");
+  errEl.hidden = true;
+  try {
+    const res = await api("/api/auth/login", "POST", payload);
+    toast(`Welcome back, ${res.user.full_name}!`, "success");
+    await enterDashboard(res.user);
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.hidden = false;
+  }
+}
+
+$("#accountLoginForm").onsubmit = (e) => {
+  e.preventDefault();
+  handleLogin({
+    mode: "account",
+    username: $("#loginUsername").value.trim(),
+    password: $("#loginPassword").value,
+  });
+};
+
+$("#pinLoginForm").onsubmit = (e) => {
+  e.preventDefault();
+  handleLogin({ mode: "pin", pin: $("#loginPin").value.trim() });
+};
+
+$("#logoutBtn").onclick = async () => {
+  try {
+    await api("/api/auth/logout", "POST");
+  } catch {}
+  showLogin();
+  toast("Signed out safely.", "info");
+};
+
+$("#sideToggle").onclick = () => $("#sidebar").classList.toggle("open");
+$("#changePwBtn").onclick = openChangePasswordModal;
+$("#refreshNowBtn").onclick = () => switchTab(dash.tab);
+$("#soundToggleBtn").onclick = () => {
+  initAudio();
+  dash.soundEnabled = !dash.soundEnabled;
+  $("#soundToggleBtn").textContent = dash.soundEnabled ? "🔔 Sound on" : "🔕 Sound off";
+};
+
+$("#addTableBtn").onclick = () => openTableModal(null);
+$("#zoneFilter").onchange = renderTables;
+$("#qrRegenBtn").onclick = loadQRCodes;
+$("#qrIncludeToken").onchange = loadQRCodes;
+$("#qrPrintBtn").onclick = () => print();
+$("#addDishBtn").onclick = () => openDishModal(null);
+$("#manageCatsBtn").onclick = openCategoriesModal;
+$("#menuSearch").oninput = debounce(renderMenuTable, 120);
+$("#menuCatFilter").onchange = renderMenuTable;
+$("#histApplyBtn").onclick = loadHistory;
+$("#enqStatusFilter").onchange = loadEnquiries;
+$("#addStaffBtn").onclick = () => openStaffModal(null);
+$("#reloadAuditBtn").onclick = loadAudit;
+
+$("#settingsForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const payload = Object.fromEntries(new FormData(f));
+  payload.accepting_orders = f.accepting_orders.checked ? "1" : "0";
+  try {
+    const saved = await api("/api/admin/settings", "PATCH", payload);
+    setCurrencySymbol(saved.currency_symbol);
+    $("#sideRestName").textContent = saved.restaurant_name;
+    toast("Settings saved successfully.", "success");
+  } catch (err) {
+    toast(err.message, "error");
+  }
+};
+
+document.addEventListener("click", async (e) => {
+  const nav = e.target.closest(".nav-item[data-tab]");
+  if (nav) return switchTab(nav.dataset.tab);
+
+  const rangeBtn = e.target.closest("[data-range]");
+  if (rangeBtn) {
+    dash.analyticsRange = Number(rangeBtn.dataset.range);
+    $$("[data-range]").forEach((b) => b.classList.toggle("btn-primary", b === rangeBtn));
+    return loadAnalytics();
+  }
+
+  const cfBtn = e.target.closest("[data-calls-filter]");
+  if (cfBtn) {
+    dash.callsFilter = cfBtn.dataset.callsFilter;
+    $$("[data-calls-filter]").forEach((b) => b.classList.toggle("btn-primary", b === cfBtn));
+    return loadCalls();
+  }
+
+  try {
+    const oSet = e.target.closest("[data-order-set]");
+    if (oSet) {
+      const [id, status] = oSet.dataset.orderSet.split(":");
+      await api(`/api/orders/${id}`, "PATCH", { status });
+      toast(`Order moved to ${status}.`, "success");
+      return pollCore();
+    }
+    const oRej = e.target.closest("[data-order-reject]");
+    if (oRej) {
+      const [id, st] = oRej.dataset.orderReject.split(":");
+      return openRejectModal(Number(id), st);
+    }
+    const oPay = e.target.closest("[data-order-pay]");
+    if (oPay) return openPayModal(Number(oPay.dataset.orderPay));
+
+    const cAck = e.target.closest("[data-call-ack]");
+    if (cAck) {
+      await api(`/api/calls/${cAck.dataset.callAck}`, "PATCH", { status: "Acknowledged" });
+      await pollCore();
+      if (dash.tab === "calls") await loadCalls();
+      return;
+    }
+    const cRes = e.target.closest("[data-call-resolve]");
+    if (cRes) {
+      await api(`/api/calls/${cRes.dataset.callResolve}`, "DELETE");
+      toast("Request resolved.", "success");
+      await pollCore();
+      if (dash.tab === "calls") await loadCalls();
+      return;
+    }
+
+    const stockBtn = e.target.closest("[data-stock]");
+    if (stockBtn) {
+      const [id, val] = stockBtn.dataset.stock.split(":");
+      await api(`/api/menu/${id}`, "PATCH", { available: Number(val) === 1 });
+      toast(Number(val) === 1 ? "Marked available." : "Marked sold out.", "success");
+      return loadMenuManager();
+    }
+
+    const dEdit = e.target.closest("[data-dish-edit]");
+    if (dEdit) {
+      const item = dash.menu.find((m) => m.id === Number(dEdit.dataset.dishEdit));
+      if (item) return openDishModal(item);
+    }
+    const dDel = e.target.closest("[data-dish-del]");
+    if (dDel) {
+      const ok = await confirmDialog({ title: "Delete dish", message: "Permanently remove this dish from the menu?", confirmText: "Delete", danger: true });
+      if (!ok) return;
+      await api(`/api/menu/${dDel.dataset.dishDel}`, "DELETE");
+      toast("Dish deleted.", "success");
+      return loadMenuManager();
+    }
+
+    const tEdit = e.target.closest("[data-table-edit]");
+    if (tEdit) {
+      const t = dash.tables.find((x) => x.id === Number(tEdit.dataset.tableEdit));
+      if (t) return openTableModal(t);
+    }
+    const tQr = e.target.closest("[data-table-qr]");
+    if (tQr) {
+      const ok = await confirmDialog({ title: "Rotate QR token", message: "Previous signed QR codes for this table will stop working. Continue?", confirmText: "Rotate token", danger: true });
+      if (!ok) return;
+      await api(`/api/tables/${tQr.dataset.tableQr}/rotate-qr`, "POST");
+      toast("QR token rotated. Reprint card if using signed tokens.", "success");
+      return loadTables();
+    }
+    const tDel = e.target.closest("[data-table-del]");
+    if (tDel) {
+      const ok = await confirmDialog({ title: "Delete table", message: "Delete this table from the floor plan?", confirmText: "Delete", danger: true });
+      if (!ok) return;
+      await api(`/api/tables/${tDel.dataset.tableDel}`, "DELETE");
+      toast("Table deleted.", "success");
+      return loadTables();
+    }
+
+    const eDel = e.target.closest("[data-enq-del]");
+    if (eDel) {
+      const ok = await confirmDialog({ title: "Delete enquiry", message: "Remove this enquiry permanently?", confirmText: "Delete", danger: true });
+      if (!ok) return;
+      await api(`/api/enquiries/${eDel.dataset.enqDel}`, "DELETE");
+      toast("Enquiry deleted.", "success");
+      return loadEnquiries();
+    }
+
+    const sEdit = e.target.closest("[data-staff-edit]");
+    if (sEdit) return openStaffModal(JSON.parse(sEdit.dataset.staffEdit));
+    const sDel = e.target.closest("[data-staff-del]");
+    if (sDel) {
+      const ok = await confirmDialog({ title: "Delete staff member", message: "Remove this staff account permanently?", confirmText: "Delete", danger: true });
+      if (!ok) return;
+      await api(`/api/admin/staff/${sDel.dataset.staffDel}`, "DELETE");
+      toast("Staff account deleted.", "success");
+      return loadStaff();
+    }
+  } catch (err) {
+    toast(err.message, "error");
+  }
+});
+
+document.addEventListener("change", async (e) => {
+  try {
+    const tStat = e.target.closest("[data-table-status]");
+    if (tStat) {
+      await api(`/api/tables/${tStat.dataset.tableStatus}`, "PATCH", { status: tStat.value });
+      toast("Table status updated.", "success");
+      return loadTables();
+    }
+    const eStat = e.target.closest("[data-enq-status]");
+    if (eStat) {
+      await api(`/api/enquiries/${eStat.dataset.enqStatus}`, "PATCH", { status: eStat.value });
+      toast("Enquiry status updated.", "success");
+      return loadEnquiries();
+    }
+  } catch (err) {
+    toast(err.message, "error");
+  }
+});
+
+// Boot: check if an HttpOnly session is already active
+(async () => {
+  try {
+    const me = await api("/api/auth/me");
+    await enterDashboard(me);
+  } catch {
+    showLogin();
+  }
+})();

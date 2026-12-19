@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#d95b16">
+  <title>TablePilot Pro — Restaurant QR Ordering &amp; Management</title>
+  <link rel="stylesheet" href="/styles/tokens.css">
+  <link rel="stylesheet" href="/styles/site.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark">tp</span>
+        <span>TablePilot <span style="color:var(--brand)">Pro</span></span>
+      </a>
+      <nav class="site-nav" id="siteNav" aria-label="Main navigation">
+        <a href="#featured">Menu</a>
+        <a href="#features">Platform</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#how-it-works">Rollout</a>
+        <a href="#faq">FAQ</a>
+        <a href="#contact">Contact</a>
+        <a href="/staff.html">Staff Portal</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-primary btn-desktop" href="/menu.html?table=7">Order now ↗</a>
+        <button class="menu-toggle" id="menuToggle" type="button" aria-label="Toggle navigation" aria-expanded="false">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="wrap hero">
+      <div>
+        <small class="eyebrow">Qr Ordering · Kitchen Display · Admin Suite</small>
+        <h1>Make every table a <em>better</em> way to order.</h1>
+        <p class="hero-sub">
+          <span data-rest-name>Kesari Cafe</span> runs seamlessly on TablePilot Pro — guests scan, browse a rich visual menu, customize dishes, and track live order progress from kitchen to table.
+        </p>
+        <div class="hero-ctas">
+          <a class="btn btn-primary" href="/menu.html?table=7">Explore live menu ↗</a>
+          <a class="btn btn-dark" href="/staff.html">Staff &amp; admin login</a>
+        </div>
+        <div class="hero-meta">
+          <div><strong data-rest-dishes>24</strong>Active dishes</div>
+          <div><strong data-rest-tables>20</strong>QR-ready tables</div>
+          <div><strong data-rest-hours>11 AM – 11 PM</strong>Open daily</div>
+        </div>
+      </div>
+
+      <div class="hero-art">
+        <div class="hero-orb" aria-hidden="true"></div>
+        <div class="float-pill-top">Live kitchen sync</div>
+        <div class="phone-mock" aria-label="Live customer menu preview">
+          <div class="phone-notch"></div>
+          <h3 data-rest-name>Kesari Cafe</h3>
+          <span class="table-tag">Table 07 · Digital Menu</span>
+          <div id="phonePreviewItems">
+            <div class="phone-item">
+              <span style="font-size:26px;width:40px;text-align:center">🧀</span>
+              <div><strong>Paneer tikka</strong><span>Starters · 18 min</span></div>
+              <b class="phone-price">₹240</b>
+            </div>
+            <div class="phone-item">
+              <span style="font-size:26px;width:40px;text-align:center">🍛</span>
+              <div><strong>Paneer butter masala</strong><span>Mains · 20 min</span></div>
+              <b class="phone-price">₹290</b>
+            </div>
+            <div class="phone-item">
+              <span style="font-size:26px;width:40px;text-align:center">🍵</span>
+              <div><strong>Masala chai</strong><span>Drinks · 6 min</span></div>
+              <b class="phone-price">₹40</b>
+            </div>
+          </div>
+          <a class="btn btn-primary btn-block btn-sm" style="margin-top:12px" href="/menu.html?table=7">Open full menu</a>
+        </div>
+        <div class="float-pill"><span class="float-dot"></span> Order accepted · Table 07</div>
+      </div>
+    </section>
+
+    <div class="strip">
+      <div class="wrap strip-inner">
+        <span>QR Table Identification</span>
+        <span>Dietary &amp; Allergen Labels</span>
+        <span>Live Order Tracking</span>
+        <span>Role-Based Staff Portal</span>
+        <span>Sales Analytics &amp; Reports</span>
+      </div>
+    </div>
+
+    <div class="wrap">
+      <div class="quick-bar">
+        <div class="quick-box">
+          <h3>Seated at a table?</h3>
+          <p>Enter your table number to launch the ordering menu right away.</p>
+          <form class="inline-form" id="tableJumpForm">
+            <input class="input" id="tableJumpInput" type="number" min="1" max="500" placeholder="Table number (e.g. 7)" required>
+            <button class="btn btn-primary" type="submit">Open menu</button>
+          </form>
+        </div>
+        <div class="quick-box">
+          <h3>Track an existing order</h3>
+          <p>Check live kitchen progress from any device using your order code.</p>
+          <form class="inline-form" id="trackJumpForm">
+            <input class="input" id="trackJumpInput" type="text" placeholder="Order code (e.g. TP-A1B2C3D4)" required>
+            <button class="btn btn-dark" type="submit">Track order</button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <section class="wrap section" id="featured">
+      <div class="section-head">
+        <div>
+          <small class="eyebrow">Signature Dishes</small>
+          <h2>Guest favorites at <em data-rest-name>Kesari Cafe</em></h2>
+          <p data-rest-tagline>Warm North Indian Kitchen &amp; Beverage Bar</p>
+        </div>
+        <a class="btn btn-dark" href="/menu.html?table=7">View full menu ↗</a>
+      </div>
+      <div class="dish-grid" id="featuredDishes">
+        <div class="empty-state" style="grid-column:1/-1">Loading featured dishes…</div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="features">
+      <small class="eyebrow">The Platform</small>
+      <h2>One smooth flow.<br><em>From table scan to final report.</em></h2>
+      <div class="card-grid" style="margin-top:24px">
+        <article class="feature-card">
+          <div class="feature-icon">▦</div>
+          <h3>QR digital menu &amp; cart</h3>
+          <p>Mobile-first menu with real food photos, dietary filters, allergen labels, special instructions, and a sticky cart drawer.</p>
+        </article>
+        <article class="feature-card dark">
+          <div class="feature-icon">▤</div>
+          <h3>Kitchen &amp; floor operations</h3>
+          <p>Live Kanban order board with accept/reject reasons, sound alerts, service call queue, and real-time table occupancy.</p>
+        </article>
+        <article class="feature-card">
+          <div class="feature-icon">↗</div>
+          <h3>Admin analytics &amp; control</h3>
+          <p>Role-based staff accounts, revenue charts, top-dish insights, menu &amp; image management, CSV reports, and audit logs.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="wrap section" id="pricing">
+      <small class="eyebrow">Flexible Setups</small>
+      <h2>Start with what<br><em>your restaurant needs.</em></h2>
+      <div class="card-grid" style="margin-top:24px">
+        <article class="price-card">
+          <span class="tier">STARTER</span>
+          <h3>QR Menu</h3>
+          <strong>₹15,000</strong>
+          <p class="note-sm">Illustrative one-time example</p>
+          <ul>
+            <li>Digital menu &amp; category setup</li>
+            <li>Printable table QR codes</li>
+            <li>Dietary &amp; allergen tags</li>
+          </ul>
+        </article>
+        <article class="price-card highlight">
+          <span class="tier">COMPLETE</span>
+          <h3>QR Ordering + Admin</h3>
+          <strong>₹50,000</strong>
+          <p class="note-sm">Illustrative one-time example</p>
+          <ul>
+            <li>End-to-end ordering &amp; live tracking</li>
+            <li>Kitchen board, calls &amp; table manager</li>
+            <li>Staff roles, analytics &amp; CSV reports</li>
+          </ul>
+        </article>
+        <article class="price-card">
+          <span class="tier">ONGOING CARE</span>
+          <h3>Monthly Support</h3>
+          <strong>₹3,000</strong>
+          <p class="note-sm">Illustrative per-month example</p>
+          <ul>
+            <li>Routine health &amp; backup checks</li>
+            <li>Seasonal menu &amp; photo updates</li>
+            <li>Operational team support</li>
+          </ul>
+        </article>
+      </div>
+      <p class="fine-print">Final pricing depends on scope, integrations, hosting, taxes and support. These are examples, not binding quotes.</p>
+    </section>
+
+    <section class="wrap section" id="how-it-works">
+      <small class="eyebrow">A Clear Rollout</small>
+      <h2>From first discussion<br><em>to first QR order.</em></h2>
+      <div class="card-grid-5" style="margin-top:24px">
+        <article class="step-card"><span class="step-num">01</span><h3>Discover</h3><p>Understand your menu, table count, service style and workflow.</p></article>
+        <article class="step-card"><span class="step-num">02</span><h3>Prepare</h3><p>Organise dishes, photos, prices, dietary tags and categories.</p></article>
+        <article class="step-card"><span class="step-num">03</span><h3>Configure</h3><p>Set up table zones, tax rules, staff accounts and roles.</p></article>
+        <article class="step-card"><span class="step-num">04</span><h3>Connect</h3><p>Test guest ordering, kitchen tickets, calls and tracking.</p></article>
+        <article class="step-card"><span class="step-num">05</span><h3>Review</h3><p>Validate prices, GST calculations, mobile layouts and security.</p></article>
+        <article class="step-card"><span class="step-num">06</span><h3>Train</h3><p>Walk kitchen, floor and admin teams through daily flows.</p></article>
+        <article class="step-card"><span class="step-num">07</span><h3>Print</h3><p>Generate scannable vector QR standees for every table.</p></article>
+        <article class="step-card"><span class="step-num">08</span><h3>Launch</h3><p>Run supervised service and monitor real guest orders.</p></article>
+        <article class="step-card"><span class="step-num">09</span><h3>Optimise</h3><p>Use top-dish analytics and staff feedback to refine operations.</p></article>
+        <article class="step-card"><span class="step-num">10</span><h3>Support</h3><p>Maintain automated backups, updates and ongoing checks.</p></article>
+      </div>
+    </section>
+
+    <section class="dark-section" id="care">
+      <div class="wrap">
+        <small class="eyebrow" style="color:#ff9f5e">After Go-Live</small>
+        <h2>Keep your digital service<br><em>running smoothly.</em></h2>
+        <div class="card-grid">
+          <article class="feature-card">
+            <h3>Monthly health checks</h3>
+            <p>Review application availability, order flow latency, backups and server logs.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Menu &amp; image assistance</h3>
+            <p>Keep seasonal dishes, descriptions, allergens, photos and pricing up to date.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Security &amp; backup care</h3>
+            <p>Rotate credentials, audit staff permissions and verify database restore drills.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="faq">
+      <small class="eyebrow">Common Questions</small>
+      <h2>Good to know <em>before launch.</em></h2>
+      <div class="faq-list" style="margin-top:24px">
+        <details class="faq-item" open>
+          <summary>Do guests need to install an app?</summary>
+          <p>No. Guests scan the table QR code and open the fast, mobile-friendly menu directly in their browser.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Can staff update dish availability instantly?</summary>
+          <p>Yes. Kitchen staff, managers and admins can toggle items sold out or back in stock in one click.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Are QR codes generated offline?</summary>
+          <p>Yes. TablePilot Pro generates crisp ISO-compliant SVG QR codes directly from the backend with zero third-party CDN dependency.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Are online payments enabled?</summary>
+          <p>This version records pay-at-counter orders with payment method tracking (Cash, UPI, Card). Integrate a gateway separately before accepting online payments.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Does WhatsApp notification work?</summary>
+          <p>An optional Meta WhatsApp Cloud API hook is built in. It stays inactive until valid credentials are set in server environment variables.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Can different staff have different permissions?</summary>
+          <p>Yes. Named accounts support four roles: Admin, Manager, Kitchen, and Waiter — all enforced server-side with hashed sessions.</p>
+        </details>
+      </div>
+    </section>
+
+    <section class="wrap section" id="contact">
+      <div class="contact-grid">
+        <div>
+          <small class="eyebrow">Let's Talk Restaurant Tech</small>
+          <h2>Your next table<br>could be <em>smarter.</em></h2>
+          <p style="color:var(--ink-soft);max-width:460px">Share your restaurant details to request a callback, demo walkthrough, or custom menu rollout.</p>
+          <div class="contact-info-list">
+            <div><strong>Restaurant:</strong> <span data-rest-name>Kesari Cafe</span></div>
+            <div><strong>Location:</strong> <span data-rest-address>12 MG Road, Indiranagar, Bengaluru</span></div>
+            <div><strong>Hours:</strong> <span data-rest-hours>11:00 AM – 11:00 PM</span></div>
+            <div><strong>Phone:</strong> <span data-rest-phone>+91 98765 43210</span></div>
+          </div>
+        </div>
+        <form class="contact-card" id="leadForm">
+          <h3>Request a callback</h3>
+          <div class="field">
+            <label for="leadName">Your name *</label>
+            <input class="input" id="leadName" name="name" required minlength="2" maxlength="100" placeholder="Aarav Sharma">
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="leadBusiness">Restaurant name</label>
+              <input class="input" id="leadBusiness" name="business" maxlength="120" placeholder="Cafe Saffron">
+            </div>
+            <div class="field">
+              <label for="leadPhone">Phone *</label>
+              <input class="input" id="leadPhone" name="phone" type="tel" required placeholder="+91 98765 43210">
+            </div>
+          </div>
+          <div class="field">
+            <label for="leadEmail">Email (optional)</label>
+            <input class="input" id="leadEmail" name="email" type="email" maxlength="120" placeholder="owner@restaurant.com">
+          </div>
+          <div class="field">
+            <label for="leadInterest">Interested in</label>
+            <select class="select" id="leadInterest" name="interest">
+              <option>QR ordering + kitchen workflow</option>
+              <option>QR menu</option>
+              <option>Admin analytics &amp; multi-staff setup</option>
+              <option>Monthly support</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="leadMsg">Notes (optional)</label>
+            <textarea class="textarea" id="leadMsg" name="message" maxlength="600" placeholder="Table count, city, or timeline"></textarea>
+          </div>
+          <button class="btn btn-primary btn-block" type="submit">Submit enquiry →</button>
+          <div id="leadMessage" class="form-feedback" hidden></div>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div>TablePilot Pro · <span data-rest-name>Kesari Cafe</span> · © <span id="year"></span></div>
+      <div class="footer-links">
+        <a href="/menu.html?table=7">Live QR Menu</a>
+        <a href="/staff.html">Staff Dashboard</a>
+        <a href="#faq">FAQ</a>
+        <a href="#contact">Contact</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/site.js"></script>
+</body>
+</html>

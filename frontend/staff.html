@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#122036">
+  <title>Staff &amp; Admin Portal — TablePilot Pro</title>
+  <link rel="stylesheet" href="/styles/tokens.css">
+  <link rel="stylesheet" href="/styles/dashboard.css">
+</head>
+<body>
+  <!-- Secure Login View -->
+  <main class="login-shell" id="loginView">
+    <section class="login-card">
+      <div class="login-brand">
+        <span class="brand-mark">tp</span>
+        <div>
+          <h1>TablePilot Pro</h1>
+          <small style="color:var(--ink-muted)">Staff &amp; Admin Operations Portal</small>
+        </div>
+      </div>
+
+      <div class="login-tabs" role="tablist">
+        <button type="button" class="login-tab active" data-login-mode="account">Account Login</button>
+        <button type="button" class="login-tab" data-login-mode="pin">Quick PIN</button>
+      </div>
+
+      <form id="accountLoginForm">
+        <div class="field">
+          <label for="loginUsername">Username</label>
+          <input class="input" id="loginUsername" name="username" autocomplete="username" placeholder="admin" required>
+        </div>
+        <div class="field">
+          <label for="loginPassword">Password</label>
+          <input class="input" id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">Sign in</button>
+      </form>
+
+      <form id="pinLoginForm" hidden>
+        <div class="field">
+          <label for="loginPin">Staff / Kiosk PIN</label>
+          <input class="input" id="loginPin" name="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="Enter PIN" required>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">Unlock dashboard</button>
+      </form>
+
+      <div id="loginError" class="form-feedback err" style="margin-top:12px" hidden></div>
+
+      <p style="margin:18px 0 0;font-size:12.5px;color:var(--ink-muted);text-align:center">
+        Initial admin password or kiosk PIN is printed in the server terminal on first launch.<br>
+        <a href="/" style="color:var(--brand);font-weight:600">← Back to website</a>
+      </p>
+    </section>
+  </main>
+
+  <!-- Authenticated Dashboard Shell -->
+  <div class="dash-shell" id="dashView" hidden>
+    <aside class="sidebar" id="sidebar">
+      <div class="side-brand">
+        <span class="brand-mark" style="width:32px;height:32px;font-size:13px">tp</span>
+        <div>
+          <strong id="sideRestName">Kesari Cafe</strong>
+          <small>Operations Console</small>
+        </div>
+      </div>
+
+      <div class="side-group-label">Operations</div>
+      <button type="button" class="nav-item active" data-tab="orders"><span>Live Orders</span><span class="nav-badge" id="badgeOrders">0</span></button>
+      <button type="button" class="nav-item" data-tab="calls"><span>Service Calls</span><span class="nav-badge" id="badgeCalls">0</span></button>
+      <button type="button" class="nav-item" data-tab="tables"><span>Tables &amp; Floor</span></button>
+      <button type="button" class="nav-item" data-tab="qr" data-roles="admin,manager,waiter"><span>QR Codes</span></button>
+
+      <div class="side-group-label">Catalog &amp; Sales</div>
+      <button type="button" class="nav-item" data-tab="menu"><span>Menu &amp; Stock</span></button>
+      <button type="button" class="nav-item" data-tab="history" data-roles="admin,manager,waiter"><span>Order History</span></button>
+      <button type="button" class="nav-item" data-tab="analytics" data-roles="admin,manager"><span>Analytics</span></button>
+      <button type="button" class="nav-item" data-tab="enquiries" data-roles="admin,manager"><span>Enquiries</span><span class="nav-badge" id="badgeEnquiries">0</span></button>
+
+      <div class="side-group-label" data-roles="admin,manager">Administration</div>
+      <button type="button" class="nav-item" data-tab="staff" data-roles="admin,manager"><span>Staff &amp; Roles</span></button>
+      <button type="button" class="nav-item" data-tab="settings" data-roles="admin,manager"><span>Settings</span></button>
+      <button type="button" class="nav-item" data-tab="audit" data-roles="admin,manager"><span>Audit Log</span></button>
+
+      <div class="side-footer">
+        <a class="nav-item" href="/menu.html?table=7" target="_blank" rel="noopener"><span>Preview Guest Menu ↗</span></a>
+        <a class="nav-item" href="/" target="_blank" rel="noopener"><span>Public Website ↗</span></a>
+      </div>
+    </aside>
+
+    <div class="dash-main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="side-toggle" id="sideToggle" aria-label="Open menu">☰</button>
+          <h2 id="pageTitle">Live Orders</h2>
+        </div>
+        <div class="topbar-right">
+          <span class="live-pill" id="liveIndicator"><span class="live-dot"></span><span>Live</span></span>
+          <button type="button" class="btn btn-sm" id="soundToggleBtn" title="Toggle new-order alert chime">🔔 Sound on</button>
+          <button type="button" class="btn btn-sm" id="refreshNowBtn">↻ Refresh</button>
+          <span class="user-chip"><strong id="userName">Admin</strong> <span class="role-tag" id="userRole">admin</span></span>
+          <button type="button" class="btn btn-sm btn-ghost" id="changePwBtn" title="Change password">Password</button>
+          <button type="button" class="btn btn-sm btn-danger" id="logoutBtn">Logout</button>
+        </div>
+      </header>
+
+      <main class="dash-content">
+        <!-- Tab: Live Orders -->
+        <section id="tab-orders" class="tab-panel">
+          <div class="kpi-grid" id="ordersKpis"></div>
+          <div class="calls-banner" id="ordersCallsBanner"></div>
+          <div class="kanban" id="kanbanBoard"></div>
+        </section>
+
+        <!-- Tab: Service Calls -->
+        <section id="tab-calls" class="tab-panel" hidden>
+          <div class="panel">
+            <div class="toolbar">
+              <div class="toolbar-group">
+                <button type="button" class="btn btn-sm btn-primary" data-calls-filter="open">Open Requests</button>
+                <button type="button" class="btn btn-sm" data-calls-filter="all">All History</button>
+              </div>
+              <span style="font-size:13px;color:var(--ink-muted)">Guests can call a waiter, ask for the bill, water, cutlery, or help.</span>
+            </div>
+            <div class="table-wrap" id="callsTable"></div>
+          </div>
+        </section>
+
+        <!-- Tab: Tables & Floor -->
+        <section id="tab-tables" class="tab-panel" hidden>
+          <div class="panel">
+            <div class="toolbar">
+              <div class="toolbar-group">
+                <select class="select" id="zoneFilter"><option value="All">All zones</option></select>
+                <span style="font-size:13px;color:var(--ink-muted)" id="tablesMeta"></span>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="addTableBtn" data-roles="admin,manager">+ Add table</button>
+            </div>
+            <div class="floor-grid" id="floorGrid"></div>
+          </div>
+        </section>
+
+        <!-- Tab: QR Codes -->
+        <section id="tab-qr" class="tab-panel" hidden>
+          <div class="panel noprint">
+            <div class="toolbar" style="margin-bottom:0">
+              <div class="toolbar-group" style="flex:1">
+                <label style="font-size:13px;font-weight:650" for="qrBaseUrl">Guest URL:</label>
+                <input class="input" id="qrBaseUrl" style="min-width:260px;flex:1" placeholder="http://192.168.1.10:5000">
+                <label class="check-label"><input type="checkbox" id="qrIncludeToken"> Signed token</label>
+              </div>
+              <div class="toolbar-group">
+                <button type="button" class="btn btn-sm btn-dark" id="qrRegenBtn">Update QR codes</button>
+                <button type="button" class="btn btn-sm btn-primary" id="qrPrintBtn">Print cards</button>
+              </div>
+            </div>
+            <small style="display:block;color:var(--ink-muted);margin-top:8px">QR codes are generated locally by the server as crisp ISO 18004 SVG vectors (no external CDN needed). Replace localhost with your LAN/domain address before printing.</small>
+          </div>
+          <div class="qr-grid" id="qrGrid"></div>
+        </section>
+
+        <!-- Tab: Menu & Availability -->
+        <section id="tab-menu" class="tab-panel" hidden>
+          <div class="panel">
+            <div class="toolbar">
+              <div class="toolbar-group">
+                <input class="input" id="menuSearch" placeholder="Search dishes…">
+                <select class="select" id="menuCatFilter"><option value="All">All categories</option></select>
+              </div>
+              <div class="toolbar-group">
+                <button type="button" class="btn btn-sm" id="manageCatsBtn" data-roles="admin,manager">Categories</button>
+                <button type="button" class="btn btn-primary btn-sm" id="addDishBtn" data-roles="admin,manager">+ Add dish</button>
+              </div>
+            </div>
+            <div class="table-wrap" id="menuTable"></div>
+          </div>
+        </section>
+
+        <!-- Tab: Order History -->
+        <section id="tab-history" class="tab-panel" hidden>
+          <div class="panel">
+            <div class="toolbar">
+              <div class="toolbar-group">
+                <input class="input" id="histSearch" placeholder="Search code / customer">
+                <select class="select" id="histStatus">
+                  <option value="">All statuses</option>
+                  <option>New</option><option>Accepted</option><option>Preparing</option>
+                  <option>Ready</option><option>Served</option><option>Paid</option>
+                  <option>Rejected</option><option>Cancelled</option>
+                </select>
+                <input class="input" id="histFrom" type="date" style="min-width:140px">
+                <input class="input" id="histTo" type="date" style="min-width:140px">
+                <button type="button" class="btn btn-sm btn-dark" id="histApplyBtn">Filter</button>
+              </div>
+              <a class="btn btn-sm btn-primary" id="histExportBtn" href="/api/orders/export.csv" data-roles="admin,manager">Export CSV</a>
+            </div>
+            <div class="table-wrap" id="historyTable"></div>
+          </div>
+        </section>
+
+        <!-- Tab: Analytics -->
+        <section id="tab-analytics" class="tab-panel" hidden>
+          <div class="toolbar">
+            <div class="toolbar-group">
+              <button type="button" class="btn btn-sm btn-primary" data-range="7">Last 7 days</button>
+              <button type="button" class="btn btn-sm" data-range="14">14 days</button>
+              <button type="button" class="btn btn-sm" data-range="30">30 days</button>
+              <button type="button" class="btn btn-sm" data-range="90">90 days</button>
+            </div>
+          </div>
+          <div class="kpi-grid" id="analyticsKpis"></div>
+          <div class="charts-grid" id="analyticsCharts"></div>
+        </section>
+
+        <!-- Tab: Enquiries -->
+        <section id="tab-enquiries" class="tab-panel" hidden>
+          <div class="panel">
+            <div class="toolbar">
+              <select class="select" id="enqStatusFilter">
+                <option value="">All enquiries</option>
+                <option>New</option><option>Contacted</option><option>Converted</option><option>Closed</option>
+              </select>
+            </div>
+            <div class="table-wrap" id="enquiriesTable"></div>
+          </div>
+        </section>
+
+        <!-- Tab: Staff & Roles -->
+        <section id="tab-staff" class="tab-panel" hidden>
+          <div class="panel">
+            <div class="toolbar">
+              <strong>Team accounts &amp; role permissions</strong>
+              <button type="button" class="btn btn-primary btn-sm" id="addStaffBtn" data-roles="admin">+ Add staff member</button>
+            </div>
+            <div class="table-wrap" id="staffTable"></div>
+          </div>
+          <div class="panel">
+            <h3 style="margin:0 0 10px;font-size:16px">Role permissions matrix</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Role</th><th>Orders</th><th>Service Calls</th><th>Menu</th><th>Tables</th><th>Analytics &amp; Settings</th><th>Staff CRUD</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><span class="role-tag">admin</span></td><td>Full workflow</td><td>Full</td><td>Full CRUD &amp; stock</td><td>Full CRUD</td><td>Full access</td><td>Yes</td></tr>
+                  <tr><td><span class="role-tag">manager</span></td><td>Full workflow</td><td>Full</td><td>Full CRUD &amp; stock</td><td>Full CRUD</td><td>Full access</td><td>View only</td></tr>
+                  <tr><td><span class="role-tag">kitchen</span></td><td>Accept, Prep, Ready, Reject</td><td>View</td><td>Stock toggle</td><td>View</td><td>No</td><td>No</td></tr>
+                  <tr><td><span class="role-tag">waiter</span></td><td>Accept, Serve, Pay</td><td>Full</td><td>View</td><td>Status only</td><td>Today's orders</td><td>No</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab: Settings -->
+        <section id="tab-settings" class="tab-panel" hidden>
+          <form class="panel" id="settingsForm">
+            <h3 style="margin:0 0 14px">Restaurant profile &amp; ordering rules</h3>
+            <div class="form-grid">
+              <div class="field"><label>Restaurant name</label><input class="input" name="restaurant_name" required></div>
+              <div class="field"><label>Tagline</label><input class="input" name="tagline"></div>
+              <div class="field"><label>Phone</label><input class="input" name="phone"></div>
+              <div class="field"><label>Email</label><input class="input" name="email" type="email"></div>
+              <div class="field"><label>Address</label><input class="input" name="address"></div>
+              <div class="field"><label>Opening hours</label><input class="input" name="opening_hours"></div>
+              <div class="field"><label>Currency symbol</label><input class="input" name="currency_symbol" maxlength="4"></div>
+              <div class="field"><label>Order code prefix</label><input class="input" name="order_prefix" maxlength="4"></div>
+              <div class="field"><label>GST rate (%)</label><input class="input" name="gst_rate" type="number" step="0.5" min="0" max="28"></div>
+              <div class="field"><label>Service charge (%)</label><input class="input" name="service_charge_rate" type="number" step="0.5" min="0" max="25"></div>
+              <div class="field"><label>FSSAI license no.</label><input class="input" name="fssai_no"></div>
+              <div class="field"><label>GSTIN number</label><input class="input" name="gst_number"></div>
+            </div>
+            <div class="field"><label>Guest menu announcement</label><input class="input" name="announcement" maxlength="200"></div>
+            <div class="check-row">
+              <label class="check-label"><input type="checkbox" name="accepting_orders" id="settingAccepting"> Accepting new QR orders</label>
+            </div>
+            <button type="submit" class="btn btn-primary">Save settings</button>
+          </form>
+        </section>
+
+        <!-- Tab: Audit Log -->
+        <section id="tab-audit" class="tab-panel" hidden>
+          <div class="panel">
+            <div class="toolbar">
+              <strong>Security &amp; operations audit trail</strong>
+              <button type="button" class="btn btn-sm" id="reloadAuditBtn">↻ Reload</button>
+            </div>
+            <div class="table-wrap" id="auditTable"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/dashboard.js"></script>
+</body>
+</html>

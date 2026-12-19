@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#122036">
+  <title>Digital QR Menu — TablePilot Pro</title>
+  <link rel="stylesheet" href="/styles/tokens.css">
+  <link rel="stylesheet" href="/styles/menu.css">
+</head>
+<body>
+  <header class="menu-header">
+    <div class="menu-header-inner">
+      <div class="menu-brand-group">
+        <a href="/" class="brand-mark" style="width:34px;height:34px;font-size:13px" aria-label="Home">tp</a>
+        <div>
+          <h1 id="restName">Kesari Cafe</h1>
+          <div class="menu-sub">
+            <span class="table-pill" id="tableBadge" hidden>Table —</span>
+            <span id="restHours"></span>
+          </div>
+        </div>
+      </div>
+      <div class="menu-head-actions">
+        <button type="button" class="btn" id="trackBtn">Track order</button>
+        <button type="button" class="btn btn-accent" id="serviceReqBtn">Request help</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="announcement-bar" id="announcementBar" hidden></div>
+
+  <!-- Table picker gate when no ?table= is present -->
+  <section class="table-gate" id="tableGate" hidden>
+    <div class="table-gate-card">
+      <small class="eyebrow" style="color:var(--brand);font-weight:800;letter-spacing:0.12em">QR TABLE CHECK-IN</small>
+      <h2>Which table are you seated at?</h2>
+      <p style="margin:0;color:var(--ink-soft)">Select your table below or scan the QR standee on your table.</p>
+      <div class="table-grid" id="gateTableGrid"></div>
+      <form id="gateForm" style="display:flex;gap:8px;max-width:340px;margin:10px auto 0">
+        <input class="input" id="gateTableInput" type="number" min="1" max="500" placeholder="Table number" required>
+        <button class="btn btn-primary" type="submit">Continue</button>
+      </form>
+    </div>
+  </section>
+
+  <main class="menu-main" id="menuApp" hidden>
+    <section class="orders-strip" id="ordersStrip" aria-label="Live order status"></section>
+
+    <section class="controls-panel" aria-label="Search and filter menu">
+      <div class="search-row">
+        <div class="search-wrap">
+          <span class="search-icon" aria-hidden="true">⌕</span>
+          <input class="input" id="searchInput" type="search" placeholder="Search dishes, ingredients, or allergens…">
+        </div>
+        <select class="select" id="sortSelect" aria-label="Sort menu">
+          <option value="recommended">Sort: Recommended</option>
+          <option value="price_asc">Price: Low to High</option>
+          <option value="price_desc">Price: High to Low</option>
+          <option value="prep">Prep time: Quickest</option>
+        </select>
+      </div>
+      <div class="chips-row" id="catChips" role="tablist" aria-label="Categories"></div>
+      <div class="diet-row" aria-label="Dietary filters">
+        <button type="button" class="diet-pill active" data-diet="all">All</button>
+        <button type="button" class="diet-pill" data-diet="veg">Veg</button>
+        <button type="button" class="diet-pill" data-diet="vegan">Vegan</button>
+        <button type="button" class="diet-pill" data-diet="gf">Gluten-free</button>
+        <button type="button" class="diet-pill" data-diet="spicy">Spicy</button>
+        <button type="button" class="diet-pill" data-diet="featured">Popular</button>
+        <button type="button" class="diet-pill" id="availOnlyBtn">Available only</button>
+      </div>
+    </section>
+
+    <div class="menu-layout">
+      <section id="menuList" aria-label="Menu items">
+        <div class="empty-state">Loading menu…</div>
+      </section>
+
+      <aside class="cart-card" id="cartCard" aria-label="Your order cart">
+        <div class="cart-head">
+          <h3>Your order <span class="badge badge-muted" id="cartCountBadge">0 items</span></h3>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn btn-ghost btn-sm" id="clearCartBtn">Clear</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="closeCartBtn" aria-label="Close cart" style="display:none">✕</button>
+          </div>
+        </div>
+        <div class="cart-items" id="cartLines"></div>
+        <div class="field" style="margin-top:8px">
+          <label for="customerName">Your name (optional)</label>
+          <input class="input" id="customerName" maxlength="60" placeholder="e.g. Rohan">
+        </div>
+        <div class="field">
+          <label for="orderNotes">Special instructions</label>
+          <textarea class="textarea" id="orderNotes" maxlength="240" style="min-height:60px" placeholder="Less spicy, serve starters first, allergies…"></textarea>
+        </div>
+        <div class="bill-breakdown" id="cartBill"></div>
+        <button type="button" class="btn btn-primary btn-block" id="placeOrderBtn" disabled>Place order</button>
+        <small class="cart-disclaimer">Pay at the counter after your meal.</small>
+      </aside>
+    </div>
+  </main>
+
+  <button type="button" class="mobile-cart-bar" id="mobileCartBar" aria-label="View cart">
+    <span id="mobileCartSummary">0 items</span>
+    <span>View cart →</span>
+  </button>
+
+  <style>
+    @media (max-width: 920px) { #closeCartBtn { display: inline-flex !important; } }
+  </style>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/menu.js"></script>
+</body>
+</html>
