@@ -62,7 +62,7 @@ def get_gps_config(settings):
     require_delivery = settings.get("gps_guard_require_delivery", "1") == "1"
 
     radius_m = parse_float(settings.get("gps_radius_m"))
-    radius_m = 150.0 if radius_m is None else max(25.0, min(2000.0, radius_m))
+    radius_m = 100.0 if radius_m is None else max(25.0, min(2000.0, radius_m))
 
     max_accuracy_m = parse_float(settings.get("gps_max_accuracy_m"))
     max_accuracy_m = 200.0 if max_accuracy_m is None else max(20.0, min(5000.0, max_accuracy_m))

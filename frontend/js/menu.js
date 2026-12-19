@@ -26,7 +26,7 @@ const state = {
     gps_guard_configured: false,
     gps_guard_require_dine_in: true,
     gps_guard_require_delivery: true,
-    gps_radius_m: 150,
+    gps_radius_m: 100,
     gps_max_accuracy_m: 200,
     restaurant_lat: null,
     restaurant_lng: null,
@@ -375,8 +375,8 @@ function renderGpsUI() {
   } else {
     cls = required ? "warn" : "";
     text = isDelivery
-      ? `📍 Share your GPS pin to check delivery range (max ${r.delivery_max_km} km)${required ? " — required" : " — optional"}.`
-      : `🛡 GPS Guard is active: verify you are within ${Math.round(r.gps_radius_m)} m of ${esc(r.restaurant_name)} to place a dine-in order.`;
+      ? `📍 Share your GPS pin to check delivery range (max ${r.delivery_max_km} km from ${esc(r.address || r.restaurant_name)})${required ? " — required" : " — optional"}.`
+      : `🛡 GPS Guard is active: verify you are within ${Math.round(r.gps_radius_m)} m of ${esc(r.restaurant_name)}${r.address ? ` (${esc(r.address)})` : ""} to place a dine-in order.`;
   }
 
   banner.className = `gps-banner ${cls}`;
@@ -810,18 +810,36 @@ function openServiceRequestModal() {
     `,
     onMount(el, close) {
       el.querySelector("#sendCallBtn").onclick = async () => {
+        if (isGpsRequiredNow() && !state.gps.verified) {
+          toast("Please verify your GPS location first to send a table request.", "warning", 4000);
+          verifyGpsLocation({ silent: false });
+          return;
+        }
         const btn = el.querySelector("#sendCallBtn");
         btn.disabled = true;
         try {
-          const res = await api("/api/calls", "POST", {
+          const payload = {
             table_number: state.table,
             kind: el.querySelector("#callKind").value,
             note: el.querySelector("#callNote").value,
-          });
+          };
+          if (state.gps.lat !== null && state.gps.lng !== null) {
+            payload.gps_lat = state.gps.lat;
+            payload.gps_lng = state.gps.lng;
+            payload.gps_accuracy = state.gps.accuracy;
+          }
+          const res = await api("/api/calls", "POST", payload);
           toast(res.message || "Request sent! Our team will be right with you.", "success");
           close();
         } catch (err) {
-          toast(err.message, "error");
+          toast(err.message, "error", 5000);
+          if (err.data && err.data.gps_guard) {
+            state.gps.status = "blocked";
+            state.gps.allowed = false;
+            state.gps.verified = false;
+            state.gps.message = err.message;
+            renderGpsUI();
+          }
           btn.disabled = false;
         }
       };

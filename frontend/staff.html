@@ -330,9 +330,16 @@
               <label class="check-label"><input type="checkbox" name="gps_guard_require_dine_in" id="settingGpsDineIn"> Enforce for Dine-in orders</label>
               <label class="check-label"><input type="checkbox" name="gps_guard_require_delivery" id="settingGpsDelivery"> Enforce for Delivery orders</label>
             </div>
+            <div class="field">
+              <label for="gpsPasteInput">Quick fill: paste coordinates or Google Maps link</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <input class="input" id="gpsPasteInput" style="flex:1;min-width:220px" placeholder="e.g. 29.842333, 77.889806 or Google Maps URL">
+                <button type="button" class="btn btn-sm" id="parseGpsPasteBtn">Apply</button>
+              </div>
+            </div>
             <div class="form-grid">
-              <div class="field"><label>Restaurant Latitude</label><input class="input" name="restaurant_lat" id="settingRestLat" type="text" placeholder="e.g. 12.971599"></div>
-              <div class="field"><label>Restaurant Longitude</label><input class="input" name="restaurant_lng" id="settingRestLng" type="text" placeholder="e.g. 77.594566"></div>
+              <div class="field"><label>Restaurant Latitude</label><input class="input" name="restaurant_lat" id="settingRestLat" type="text" placeholder="e.g. 29.842333"></div>
+              <div class="field"><label>Restaurant Longitude</label><input class="input" name="restaurant_lng" id="settingRestLng" type="text" placeholder="e.g. 77.889806"></div>
               <div class="field"><label>Dine-in geofence radius (meters)</label><input class="input" name="gps_radius_m" type="number" min="25" max="2000" step="5"></div>
               <div class="field"><label>Max allowed GPS inaccuracy (±meters)</label><input class="input" name="gps_max_accuracy_m" type="number" min="20" max="5000" step="10"></div>
             </div>

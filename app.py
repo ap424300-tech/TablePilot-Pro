@@ -484,6 +484,14 @@ def create_order():
         settings,
     )
     if not gps_res["allowed"]:
+        log_audit(
+            "gps_guard_blocked",
+            "orders",
+            f"table:{table_no}" if not is_delivery else "delivery",
+            f"{order_type} blocked — dist={format_distance(gps_res['distance_m']) or 'missing'}, "
+            f"acc={gps_res['accuracy_m'] or 'n/a'}m: {gps_res['reason']}",
+            actor={"display_name": customer_name or "Guest", "role": "guest"},
+        )
         return jsonify(
             error=gps_res["reason"],
             gps_guard=True,
@@ -645,6 +653,31 @@ def create_call():
     tbl = get_active_table(data.get("table_number"))
     if not tbl:
         return jsonify(error="Invalid or inactive table number."), 400
+
+    # Prevent fake remote waiter/bill/help calls using GPS Guard
+    settings = get_settings()
+    gps_res = evaluate_gps_guard(
+        "dine_in",
+        data.get("gps_lat") if "gps_lat" in data else data.get("lat"),
+        data.get("gps_lng") if "gps_lng" in data else data.get("lng"),
+        data.get("gps_accuracy") if "gps_accuracy" in data else data.get("accuracy"),
+        settings,
+    )
+    if not gps_res["allowed"]:
+        log_audit(
+            "gps_guard_blocked",
+            "calls",
+            f"table:{tbl['table_number']}",
+            f"call blocked — dist={format_distance(gps_res['distance_m']) or 'missing'}, "
+            f"acc={gps_res['accuracy_m'] or 'n/a'}m: {gps_res['reason']}",
+            actor={"display_name": "Guest", "role": "guest"},
+        )
+        return jsonify(
+            error=gps_res["reason"],
+            gps_guard=True,
+            distance_m=gps_res["distance_m"],
+            max_distance_m=gps_res["max_distance_m"],
+        ), gps_res["status_code"]
 
     kind = clean_text(data.get("kind"), 24)
     if kind not in CALL_KINDS:
@@ -1819,6 +1852,11 @@ def admin_summary():
     occupied_tables = query_one("SELECT COUNT(*) AS cnt FROM restaurant_tables WHERE status = 'Occupied' AND is_active = 1")["cnt"]
     total_tables = query_one("SELECT COUNT(*) AS cnt FROM restaurant_tables WHERE is_active = 1 AND status != 'Disabled'")["cnt"]
     avg_order = int(round(stats["sales"] / stats["paid_count"])) if stats["paid_count"] else 0
+    gps_cfg = get_gps_config(get_settings())
+    gps_blocked_today = query_one(
+        "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'gps_guard_blocked' AND created_at >= ?",
+        (day_start,),
+    )["cnt"]
 
     return jsonify(
         **stats,
@@ -1829,6 +1867,9 @@ def admin_summary():
         sold_out=sold_out,
         occupied_tables=occupied_tables,
         total_tables=total_tables,
+        gps_guard_enabled=gps_cfg["enabled"],
+        gps_guard_configured=gps_cfg["configured"],
+        gps_blocked_today=gps_blocked_today,
     )
 
 
@@ -2014,7 +2055,7 @@ def admin_update_settings():
             v = max(0.5, min(50.0, to_float(raw_val, 5.0) or 5.0))
             val = f"{v:g}"
         elif key == "gps_radius_m":
-            v = max(25.0, min(2000.0, to_float(raw_val, 150.0) or 150.0))
+            v = max(25.0, min(2000.0, to_float(raw_val, 100.0) or 100.0))
             val = f"{v:g}"
         elif key == "gps_max_accuracy_m":
             v = max(20.0, min(5000.0, to_float(raw_val, 200.0) or 200.0))

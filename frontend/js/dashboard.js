@@ -213,12 +213,19 @@ async function pollCore() {
 }
 
 function renderOrdersKpis(s) {
+  const gpsWarn = s.gps_guard_enabled && !s.gps_guard_configured;
+  const gpsVal = gpsWarn ? "Setup!" : s.gps_guard_enabled ? "ON" : "OFF";
+  const gpsColor = gpsWarn ? "var(--danger)" : s.gps_guard_enabled ? "var(--success)" : "var(--ink-muted)";
+  const gpsSub = gpsWarn
+    ? "Set lat/lng in Settings"
+    : `${s.gps_blocked_today || 0} blocked today`;
   $("#ordersKpis").innerHTML = `
     <div class="kpi-card"><div class="kpi-label">Today's Paid Sales</div><div class="kpi-value">${money(s.sales)}</div><div class="kpi-sub">${s.paid_count} settled order${s.paid_count === 1 ? "" : "s"}</div></div>
     <div class="kpi-card"><div class="kpi-label">Orders Today</div><div class="kpi-value">${s.orders}</div><div class="kpi-sub">${s.cancelled_count} rejected/cancelled</div></div>
     <div class="kpi-card"><div class="kpi-label">Open Tickets</div><div class="kpi-value" style="color:${s.open ? "var(--brand)" : "inherit"}">${s.open}</div><div class="kpi-sub">${s.open_delivery || 0} delivery · ${Math.max(0, s.open - (s.open_delivery || 0))} dine-in</div></div>
     <div class="kpi-card"><div class="kpi-label">Avg. Order Value</div><div class="kpi-value">${money(s.avg_order)}</div><div class="kpi-sub">Paid orders today</div></div>
     <div class="kpi-card"><div class="kpi-label">Tables Occupied</div><div class="kpi-value">${s.occupied_tables}/${s.total_tables}</div><div class="kpi-sub">${s.sold_out} dish${s.sold_out === 1 ? "" : "es"} sold out</div></div>
+    <div class="kpi-card"><div class="kpi-label">GPS Guard</div><div class="kpi-value" style="color:${gpsColor}">${gpsVal}</div><div class="kpi-sub">${gpsSub}</div></div>
   `;
 }
 
@@ -1453,6 +1460,29 @@ $("#clearRestGpsBtn").onclick = () => {
   $("#settingRestLat").value = "";
   $("#settingRestLng").value = "";
   updateGpsHint();
+};
+
+$("#parseGpsPasteBtn").onclick = () => {
+  const raw = ($("#gpsPasteInput").value || "").trim();
+  if (!raw) return toast("Paste coordinates or a Google Maps URL first.", "warning");
+  // Matches @lat,lng, ?q=lat,lng, ll=lat,lng, !3dlat!4dlng, or plain "lat, lng"
+  const m =
+    raw.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/) ||
+    raw.match(/@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/) ||
+    raw.match(/[?&](?:q|ll)=(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/) ||
+    raw.match(/(-?\d{1,2}\.\d+)[,\s]+(-?\d{1,3}\.\d+)/);
+  if (!m) {
+    return toast("Could not find valid latitude & longitude in that text.", "error");
+  }
+  const lat = Number(m[1]);
+  const lng = Number(m[2]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return toast("Parsed coordinates are out of range.", "error");
+  }
+  $("#settingRestLat").value = lat.toFixed(6);
+  $("#settingRestLng").value = lng.toFixed(6);
+  updateGpsHint();
+  toast(`Applied ${lat.toFixed(6)}, ${lng.toFixed(6)}. Click Save settings.`, "success");
 };
 
 $("#settingRestLat").oninput = updateGpsHint;

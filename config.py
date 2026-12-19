@@ -122,7 +122,7 @@ STAFF_ROLES = ("admin", "manager", "kitchen", "waiter")
 DEFAULT_SETTINGS = {
     "restaurant_name": "Kesari Cafe",
     "tagline": "Warm North Indian Kitchen & Beverage Bar",
-    "address": "12 MG Road, Indiranagar, Bengaluru",
+    "address": "Mohanpura, Roorkee, Uttarakhand",
     "phone": "+91 7535970735",
     "email": "ap424300@gmail.com",
     "currency_symbol": "₹",
@@ -144,11 +144,11 @@ DEFAULT_SETTINGS = {
     "delivery_eta_min": "35",
     "delivery_max_km": "5",
     # GPS Guard (geofencing) settings
-    "gps_guard_enabled": "0",
+    "gps_guard_enabled": "1",
     "gps_guard_require_dine_in": "1",
     "gps_guard_require_delivery": "1",
-    "restaurant_lat": "",
-    "restaurant_lng": "",
-    "gps_radius_m": "150",
+    "restaurant_lat": "29.842333",
+    "restaurant_lng": "77.889806",
+    "gps_radius_m": "100",
     "gps_max_accuracy_m": "200",
 }
