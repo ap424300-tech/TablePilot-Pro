@@ -219,6 +219,13 @@ def init_db():
                 gps_verified INTEGER NOT NULL DEFAULT 0,
                 payment_status TEXT NOT NULL DEFAULT 'Unpaid',
                 payment_method TEXT NOT NULL DEFAULT '',
+                delivery_partner_id INTEGER,
+                delivery_partner_name TEXT NOT NULL DEFAULT '',
+                delivery_partner_phone TEXT NOT NULL DEFAULT '',
+                delivery_otp TEXT NOT NULL DEFAULT '',
+                delivery_notes TEXT NOT NULL DEFAULT '',
+                dispatched_at TEXT,
+                delivered_at TEXT,
                 rejection_reason TEXT NOT NULL DEFAULT '',
                 handled_by TEXT NOT NULL DEFAULT '',
                 created TEXT NOT NULL,
@@ -303,6 +310,21 @@ def init_db():
                 user_agent TEXT NOT NULL DEFAULT ''
             );
 
+            CREATE TABLE IF NOT EXISTS delivery_partners(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER REFERENCES staff_users(id) ON DELETE SET NULL,
+                name TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                vehicle_type TEXT NOT NULL DEFAULT 'Bike',
+                vehicle_no TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'Available',
+                last_lat REAL,
+                last_lng REAL,
+                last_seen_at TEXT,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS audit_logs(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 actor_name TEXT NOT NULL,
@@ -356,6 +378,13 @@ def init_db():
         _add_column_if_missing(conn, "orders", "completed_at", "TEXT")
         _add_column_if_missing(conn, "orders", "estimated_prep_min", "INTEGER NOT NULL DEFAULT 15")
         _add_column_if_missing(conn, "orders", "actual_prep_min", "INTEGER")
+        _add_column_if_missing(conn, "orders", "delivery_partner_id", "INTEGER")
+        _add_column_if_missing(conn, "orders", "delivery_partner_name", "TEXT NOT NULL DEFAULT ''")
+        _add_column_if_missing(conn, "orders", "delivery_partner_phone", "TEXT NOT NULL DEFAULT ''")
+        _add_column_if_missing(conn, "orders", "delivery_otp", "TEXT NOT NULL DEFAULT ''")
+        _add_column_if_missing(conn, "orders", "delivery_notes", "TEXT NOT NULL DEFAULT ''")
+        _add_column_if_missing(conn, "orders", "dispatched_at", "TEXT")
+        _add_column_if_missing(conn, "orders", "delivered_at", "TEXT")
 
         # Upgrade legacy order_items table (missing PK / FK / menu_item_id / item_notes)
         oi_cols = _column_names(conn, "order_items")
@@ -402,6 +431,8 @@ def init_db():
             """
             CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
             CREATE INDEX IF NOT EXISTS idx_orders_type ON orders(order_type);
+            CREATE INDEX IF NOT EXISTS idx_orders_partner ON orders(delivery_partner_id);
+            CREATE INDEX IF NOT EXISTS idx_delivery_partners_status ON delivery_partners(status, is_active);
             CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created);
             CREATE INDEX IF NOT EXISTS idx_orders_table_no ON orders(table_no);
             CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);

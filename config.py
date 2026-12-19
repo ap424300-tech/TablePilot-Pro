@@ -117,7 +117,9 @@ ENQUIRY_STATUSES = ("New", "Contacted", "Converted", "Closed")
 PAYMENT_METHODS = ("Cash", "UPI", "Card", "Other")
 PAYMENT_STATUSES = ("Unpaid", "Paid", "Refunded")
 
-STAFF_ROLES = ("admin", "manager", "kitchen", "waiter")
+STAFF_ROLES = ("admin", "manager", "kitchen", "waiter", "rider")
+RIDER_STATUSES = ("Available", "On Delivery", "Offline")
+VEHICLE_TYPES = ("Bike", "Scooter", "Bicycle", "Car", "Walk")
 
 DEFAULT_SETTINGS = {
     "restaurant_name": "Kesari Cafe",
@@ -143,6 +145,7 @@ DEFAULT_SETTINGS = {
     "delivery_min_order": "150",
     "delivery_eta_min": "35",
     "delivery_max_km": "5",
+    "require_delivery_otp": "0",
     # GPS Guard (geofencing) settings
     "gps_guard_enabled": "1",
     "gps_guard_require_dine_in": "1",

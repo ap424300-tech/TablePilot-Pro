@@ -793,6 +793,26 @@ async function refreshTrackedOrders() {
           </div>
         </div>
         ${isDel && o.delivery_address ? `<div style="font-size:12.5px;color:var(--ink-soft);margin-top:4px">📍 ${esc(o.delivery_address)}${o.delivery_landmark ? " (" + esc(o.delivery_landmark) + ")" : ""}</div>` : ""}
+        ${
+          isDel && (o.delivery_partner_name || o.delivery_otp)
+            ? `<div style="margin-top:6px;padding:8px 10px;border-radius:10px;background:#f5f7ff;border:1px solid #dbe2fc;font-size:12.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <div>
+                  ${o.delivery_partner_name ? `<strong>🛵 ${esc(o.delivery_partner_name)}</strong>${o.rider_vehicle_type ? ` <span style="color:var(--ink-muted)">(${esc(o.rider_vehicle_type)}${o.rider_vehicle_no ? " · " + esc(o.rider_vehicle_no) : ""})</span>` : ""}` : "<strong>🛵 Rider assigned</strong>"}
+                  ${o.delivery_partner_phone ? ` · <a href="tel:${esc(o.delivery_partner_phone)}" style="color:var(--info);font-weight:700">Call rider</a>` : ""}
+                  ${
+                    o.rider_lat !== null && o.rider_lat !== undefined && o.rider_lng !== null && o.rider_lng !== undefined
+                      ? ` · <a href="https://www.google.com/maps?q=${encodeURIComponent(o.rider_lat + "," + o.rider_lng)}" target="_blank" rel="noopener" style="color:var(--success);font-weight:700">Track rider ↗</a>`
+                      : ""
+                  }
+                </div>
+                ${
+                  o.delivery_otp && (o.status === "Out for Delivery" || o.status === "Ready")
+                    ? `<span style="background:#122036;color:#fff;padding:3px 9px;border-radius:6px;font-family:ui-monospace,monospace;font-weight:800;letter-spacing:0.08em">OTP: ${esc(o.delivery_otp)}</span>`
+                    : ""
+                }
+              </div>`
+            : ""
+        }
         <div class="track-items">${o.items.map((it) => `${it.qty} × ${esc(it.item_name)}${it.item_notes ? ` <em>(${esc(it.item_notes)})</em>` : ""}`).join(", ")}</div>
         ${
           isCancelled

@@ -16,11 +16,14 @@ const dash = {
   orders: [],
   calls: [],
   enquiries: [],
+  partners: [],
+  dispatch: null,
   settings: null,
 };
 
 const TAB_TITLES = {
   orders: "Live Orders",
+  dispatch: "Dispatch & Delivery Riders",
   calls: "Service Calls",
   tables: "Tables & Floor",
   qr: "Printable QR Codes",
@@ -42,7 +45,9 @@ const KANBAN_COLS = [
 ];
 const TABLE_STATUSES = ["Available", "Occupied", "Reserved", "Cleaning", "Disabled"];
 const ENQ_STATUSES = ["New", "Contacted", "Converted", "Closed"];
-const STAFF_ROLES = ["admin", "manager", "kitchen", "waiter"];
+const STAFF_ROLES = ["admin", "manager", "kitchen", "waiter", "rider"];
+const RIDER_STATUSES = ["Available", "On Delivery", "Offline"];
+const VEHICLE_TYPES = ["Bike", "Scooter", "Bicycle", "Car", "Walk"];
 
 const can = (...roles) => dash.user && roles.includes(dash.user.role);
 
@@ -139,6 +144,7 @@ async function switchTab(tab) {
 
   try {
     if (tab === "orders") await pollCore();
+    else if (tab === "dispatch") await loadDispatch();
     else if (tab === "calls") await loadCalls();
     else if (tab === "tables") await loadTables();
     else if (tab === "qr") await loadQRCodes();
@@ -188,6 +194,11 @@ async function pollCore() {
     const bo = $("#badgeOrders");
     bo.textContent = summary.open;
     bo.classList.toggle("alert", summary.open > 0);
+    const bd = $("#badgeDispatch");
+    if (bd) {
+      bd.textContent = summary.dispatch_queue || 0;
+      bd.classList.toggle("alert", (summary.dispatch_queue || 0) > 0);
+    }
     const bc = $("#badgeCalls");
     bc.textContent = summary.open_calls;
     bc.classList.toggle("alert", summary.open_calls > 0);
@@ -200,6 +211,9 @@ async function pollCore() {
     renderOrdersKpis(summary);
     renderOrdersCallsBanner(calls);
     renderKanban(orders);
+    if (dash.tab === "dispatch") {
+      loadDispatch().catch(() => {});
+    }
     if (dash.tab === "calls" && dash.callsFilter === "open") {
       renderCallsTable(calls);
     }
@@ -283,7 +297,7 @@ function orderActionsHtml(order) {
   } else if (st === "Ready") {
     if (can("admin", "manager", "waiter")) {
       if (isDelivery) {
-        btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-set="${order.id}:Out for Delivery">Out for delivery</button>`);
+        btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-dispatch="${order.id}">Dispatch rider</button>`);
       } else {
         btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-set="${order.id}:Served">Mark served</button>`);
       }
@@ -291,7 +305,7 @@ function orderActionsHtml(order) {
     }
   } else if (st === "Out for Delivery") {
     if (can("admin", "manager", "waiter")) {
-      btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-set="${order.id}:Delivered">Mark delivered</button>`);
+      btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-deliver="${order.id}">Mark delivered</button>`);
       btns.push(`<button type="button" class="btn btn-sm btn-dark" data-order-pay="${order.id}">Settle paid</button>`);
       btns.push(`<button type="button" class="btn btn-sm btn-danger" data-order-reject="${order.id}:Cancelled">Cancel</button>`);
     }
@@ -380,6 +394,8 @@ function renderKanban(orders) {
                     ? `<div class="ticket-delivery-info">
                         ${o.customer_phone ? `<div>📞 <strong>${esc(o.customer_phone)}</strong></div>` : ""}
                         ${o.delivery_address ? `<div>📍 ${esc(o.delivery_address)}${o.delivery_landmark ? " (" + esc(o.delivery_landmark) + ")" : ""}</div>` : ""}
+                        ${o.delivery_partner_name ? `<div>🛵 Rider: <strong>${esc(o.delivery_partner_name)}</strong>${o.delivery_partner_phone ? ` (${esc(o.delivery_partner_phone)})` : ""}</div>` : ""}
+                        ${o.delivery_otp ? `<div>🔐 Handover OTP: <span class="otp-chip">${esc(o.delivery_otp)}</span></div>` : ""}
                         ${mapUrl ? `<div><a href="${esc(mapUrl)}" target="_blank" rel="noopener">Open customer GPS pin ↗</a></div>` : ""}
                       </div>`
                     : ""
@@ -464,6 +480,332 @@ function openPayModal(orderId) {
           toast("Order marked Paid.", "success");
           close();
           await pollCore();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    },
+  });
+}
+
+/* ------------------------------------------------------------------
+   Dispatch & Delivery Partners Tab
+------------------------------------------------------------------- */
+async function loadDispatch() {
+  const data = await api("/api/dispatch/board");
+  dash.dispatch = data;
+  dash.partners = data.partners || [];
+  const s = data.stats || {};
+
+  $("#dispatchKpis").innerHTML = `
+    <div class="kpi-card"><div class="kpi-label">Preparing in Kitchen</div><div class="kpi-value">${s.preparing_count || 0}</div><div class="kpi-sub">Delivery orders cooking</div></div>
+    <div class="kpi-card"><div class="kpi-label">Ready to Dispatch</div><div class="kpi-value" style="color:${s.ready_count ? "var(--brand)" : "inherit"}">${s.ready_count || 0}</div><div class="kpi-sub">Awaiting rider pickup</div></div>
+    <div class="kpi-card"><div class="kpi-label">Out for Delivery</div><div class="kpi-value" style="color:${s.out_count ? "#3c3fb0" : "inherit"}">${s.out_count || 0}</div><div class="kpi-sub">Live on the road</div></div>
+    <div class="kpi-card"><div class="kpi-label">Delivered Today</div><div class="kpi-value" style="color:var(--success)">${s.delivered_today_count || 0}</div><div class="kpi-sub">Completed handovers</div></div>
+    <div class="kpi-card"><div class="kpi-label">Available Riders</div><div class="kpi-value">${s.available_riders || 0}/${s.active_riders || 0}</div><div class="kpi-sub">Active fleet</div></div>
+  `;
+
+  const renderCard = (o, kind) => {
+    const hasCustPin = o.gps_lat !== null && o.gps_lat !== undefined && o.gps_lng !== null && o.gps_lng !== undefined;
+    const custMap = hasCustPin ? `https://www.google.com/maps?q=${encodeURIComponent(o.gps_lat + "," + o.gps_lng)}` : "";
+    const hasRiderPin = o.rider_lat !== null && o.rider_lat !== undefined && o.rider_lng !== null && o.rider_lng !== undefined;
+    const riderMap = hasRiderPin ? `https://www.google.com/maps?q=${encodeURIComponent(o.rider_lat + "," + o.rider_lng)}` : "";
+    return `
+      <article class="dispatch-card ${kind}">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px">
+          <strong>${esc(o.customer_name || "Guest")} · ${esc(o.code)}</strong>
+          <span class="status-pill st-${esc(String(o.status).split(" ")[0])}">${esc(o.status)}</span>
+        </div>
+        <div style="font-size:12.5px;color:var(--ink-soft)">
+          ${o.customer_phone ? `📞 <a href="tel:${esc(o.customer_phone)}" style="color:var(--info);font-weight:700">${esc(o.customer_phone)}</a><br>` : ""}
+          📍 ${esc(o.delivery_address || "—")}${o.delivery_landmark ? ` (${esc(o.delivery_landmark)})` : ""}
+          ${custMap ? ` · <a href="${esc(custMap)}" target="_blank" rel="noopener" style="color:var(--info);font-weight:700">Map ↗</a>` : ""}
+        </div>
+        <div style="font-size:12px;color:var(--ink-muted)">
+          ${(o.items || []).map((i) => `${i.qty}× ${esc(i.item_name)}`).join(", ")} · <strong>${money(o.total)}</strong> (${esc(o.payment_status)})
+        </div>
+        ${
+          o.delivery_partner_name
+            ? `<div style="font-size:12.5px;font-weight:650">🛵 ${esc(o.delivery_partner_name)}${o.delivery_partner_phone ? ` (${esc(o.delivery_partner_phone)})` : ""}${riderMap ? ` · <a href="${esc(riderMap)}" target="_blank" rel="noopener" style="color:var(--success)">Rider GPS ↗</a>` : ""}</div>`
+            : `<div style="font-size:12px;color:var(--warning);font-weight:650">No rider assigned yet</div>`
+        }
+        ${o.delivery_otp ? `<div><span class="otp-chip">OTP: ${esc(o.delivery_otp)}</span></div>` : ""}
+        ${o.delivery_notes ? `<div style="font-size:12px;color:var(--ink-soft);background:var(--surface-alt);padding:5px 7px;border-radius:6px">Note: ${esc(o.delivery_notes)}</div>` : ""}
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
+          ${kind === "prep" ? `<button type="button" class="btn btn-sm" data-order-dispatch="${o.id}:assign">Pre-assign rider</button>` : ""}
+          ${kind === "ready" ? `<button type="button" class="btn btn-sm btn-primary" data-order-dispatch="${o.id}">Assign &amp; Dispatch</button>` : ""}
+          ${
+            kind === "out"
+              ? `<button type="button" class="btn btn-sm btn-primary" data-order-deliver="${o.id}">Mark Delivered</button>
+                 <button type="button" class="btn btn-sm" data-order-dispatch="${o.id}">Change rider</button>`
+              : ""
+          }
+          ${kind === "done" && o.payment_status !== "Paid" ? `<button type="button" class="btn btn-sm btn-dark" data-order-pay="${o.id}">Settle paid</button>` : ""}
+        </div>
+      </article>
+    `;
+  };
+
+  const preReady = [...(data.preparing || []), ...(data.ready || [])];
+  $("#dispatchBoard").innerHTML = `
+    <div class="dispatch-col">
+      <div class="dispatch-head"><span>1 · Preparing &amp; Ready</span><span class="status-pill st-Ready">${preReady.length}</span></div>
+      ${
+        preReady.length
+          ? preReady.map((o) => renderCard(o, o.status === "Ready" ? "ready" : "prep")).join("")
+          : `<div style="text-align:center;color:var(--ink-muted);font-size:13px;padding:24px 8px">No orders waiting for dispatch</div>`
+      }
+    </div>
+    <div class="dispatch-col">
+      <div class="dispatch-head"><span>2 · Out for Delivery</span><span class="status-pill st-Out">${(data.out_for_delivery || []).length}</span></div>
+      ${
+        (data.out_for_delivery || []).length
+          ? data.out_for_delivery.map((o) => renderCard(o, "out")).join("")
+          : `<div style="text-align:center;color:var(--ink-muted);font-size:13px;padding:24px 8px">No orders currently in transit</div>`
+      }
+    </div>
+    <div class="dispatch-col">
+      <div class="dispatch-head"><span>3 · Delivered Today</span><span class="status-pill st-Delivered">${(data.delivered_today || []).length}</span></div>
+      ${
+        (data.delivered_today || []).length
+          ? data.delivered_today.map((o) => renderCard(o, "done")).join("")
+          : `<div style="text-align:center;color:var(--ink-muted);font-size:13px;padding:24px 8px">No completed deliveries yet today</div>`
+      }
+    </div>
+  `;
+
+  renderPartnersTable(dash.partners);
+}
+
+function renderPartnersTable(rows) {
+  const isMgr = can("admin", "manager");
+  if (!rows.length) {
+    $("#partnersTable").innerHTML = `<div class="empty-state" style="border:0"><strong>No delivery partners added yet</strong>Click <b>+ Add rider</b> above to add your delivery fleet so you can dispatch orders.</div>`;
+    return;
+  }
+  $("#partnersTable").innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>Rider</th><th>Phone</th><th>Vehicle</th><th>Status</th><th>Active / Today</th><th>Last GPS</th><th>Linked Login</th><th>Actions</th></tr></thead>
+      <tbody>
+        ${rows
+          .map((p) => {
+            const stShort = String(p.status).split(" ")[0];
+            const mapLink =
+              p.last_lat !== null && p.last_lat !== undefined && p.last_lng !== null && p.last_lng !== undefined
+                ? `<a href="https://www.google.com/maps?q=${encodeURIComponent(p.last_lat + "," + p.last_lng)}" target="_blank" rel="noopener" style="color:var(--info);font-weight:700">Map ↗</a><div style="font-size:11px;color:var(--ink-muted)">${formatTimeAgo(p.last_seen_at)}</div>`
+                : `<span style="color:var(--ink-muted);font-size:12px">—</span>`;
+            return `
+              <tr>
+                <td><strong>${esc(p.name)}</strong>${!p.is_active ? ` <span class="status-pill st-inactive">Inactive</span>` : ""}</td>
+                <td><a href="tel:${esc(p.phone)}" style="color:var(--info);font-weight:600">${esc(p.phone)}</a></td>
+                <td>${esc(p.vehicle_type)}${p.vehicle_no ? ` · <small>${esc(p.vehicle_no)}</small>` : ""}</td>
+                <td><span class="status-pill st-${esc(stShort)}">${esc(p.status)}</span></td>
+                <td><strong>${p.active_deliveries || 0}</strong> active / ${p.delivered_today || 0} today</td>
+                <td>${mapLink}</td>
+                <td>${p.linked_username ? esc(p.linked_username) : `<span style="color:var(--ink-muted)">—</span>`}</td>
+                <td>
+                  ${
+                    isMgr
+                      ? `<div style="display:flex;gap:6px">
+                          <button type="button" class="btn btn-sm" data-partner-edit='${esc(JSON.stringify(p))}'>Edit</button>
+                          <button type="button" class="btn btn-sm btn-danger" data-partner-del="${p.id}">Delete</button>
+                        </div>`
+                      : "—"
+                  }
+                </td>
+              </tr>
+            `;
+          })
+          .join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+async function openPartnerModal(partner = null) {
+  const isEdit = Boolean(partner);
+  let staffList = [];
+  try {
+    staffList = await api("/api/admin/staff");
+  } catch {}
+  openModal({
+    title: isEdit ? `Edit rider — ${partner.name}` : "Add delivery partner (rider)",
+    bodyHtml: `
+      <form id="partnerForm">
+        <div class="form-grid">
+          <div class="field"><label>Full name *</label><input class="input" name="name" value="${esc(isEdit ? partner.name : "")}" required maxlength="80" placeholder="e.g. Ravi Kumar"></div>
+          <div class="field"><label>Phone number *</label><input class="input" name="phone" type="tel" value="${esc(isEdit ? partner.phone : "")}" required placeholder="+91 9876543210"></div>
+          <div class="field"><label>Vehicle type</label>
+            <select class="select" name="vehicle_type">
+              ${VEHICLE_TYPES.map((v) => `<option value="${v}" ${(isEdit ? partner.vehicle_type : "Bike") === v ? "selected" : ""}>${v}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field"><label>Vehicle number (optional)</label><input class="input" name="vehicle_no" value="${esc(isEdit ? partner.vehicle_no || "" : "")}" placeholder="UK-08-AB-1234"></div>
+          <div class="field"><label>Availability status</label>
+            <select class="select" name="status">
+              ${RIDER_STATUSES.map((s) => `<option value="${s}" ${(isEdit ? partner.status : "Available") === s ? "selected" : ""}>${s}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field"><label>Link staff login (for /rider.html)</label>
+            <select class="select" name="user_id">
+              <option value="">None (dispatcher-managed)</option>
+              ${staffList
+                .filter((u) => u.is_active)
+                .map((u) => `<option value="${u.id}" ${isEdit && partner.user_id === u.id ? "selected" : ""}>${esc(u.full_name)} (${esc(u.role)})</option>`)
+                .join("")}
+            </select>
+          </div>
+        </div>
+        ${isEdit ? `<div class="check-row"><label class="check-label"><input type="checkbox" name="is_active" ${partner.is_active ? "checked" : ""}> Rider active</label></div>` : ""}
+        <div class="modal-actions">
+          <button type="button" class="btn" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">${isEdit ? "Save changes" : "Add rider"}</button>
+        </div>
+      </form>
+    `,
+    onMount(el, close) {
+      el.querySelector("#partnerForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const f = e.target;
+        const payload = {
+          name: f.name.value.trim(),
+          phone: f.phone.value.trim(),
+          vehicle_type: f.vehicle_type.value,
+          vehicle_no: f.vehicle_no.value.trim(),
+          status: f.status.value,
+          user_id: f.user_id.value ? Number(f.user_id.value) : null,
+        };
+        if (isEdit) payload.is_active = f.is_active.checked;
+        try {
+          if (isEdit) await api(`/api/delivery-partners/${partner.id}`, "PATCH", payload);
+          else await api("/api/delivery-partners", "POST", payload);
+          toast(isEdit ? "Rider updated." : "Rider added!", "success");
+          close();
+          await loadDispatch();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    },
+  });
+}
+
+async function openDispatchModal(orderId, assignOnly = false) {
+  let partners = [];
+  try {
+    partners = (await api("/api/delivery-partners")).filter((p) => p.is_active);
+  } catch (err) {
+    return toast(err.message, "error");
+  }
+  if (!partners.length) {
+    toast("Add a delivery partner first before dispatching.", "warning");
+    if (can("admin", "manager")) return openPartnerModal(null);
+    return;
+  }
+  const order =
+    dash.orders.find((o) => o.id === orderId) ||
+    [...(dash.dispatch?.preparing || []), ...(dash.dispatch?.ready || []), ...(dash.dispatch?.out_for_delivery || [])].find((o) => o.id === orderId);
+
+  openModal({
+    title: assignOnly ? `Pre-assign rider — ${order ? order.code : "#" + orderId}` : `Assign & Dispatch — ${order ? order.code : "#" + orderId}`,
+    bodyHtml: `
+      <form id="dispatchForm">
+        ${order ? `<p style="margin:0 0 12px;font-size:13.5px;color:var(--ink-soft)"><strong>${esc(order.customer_name || "Guest")}</strong> · ${esc(order.delivery_address || "")}</p>` : ""}
+        <div class="field">
+          <label for="dispatchPartnerSel">Select delivery partner *</label>
+          <select class="select" id="dispatchPartnerSel" name="partner_id" required>
+            ${partners
+              .map(
+                (p) =>
+                  `<option value="${p.id}" ${order && order.delivery_partner_id === p.id ? "selected" : ""}>${esc(p.name)} — ${esc(p.vehicle_type)} (${esc(p.status)}${p.active_deliveries ? `, ${p.active_deliveries} active` : ""})</option>`
+              )
+              .join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label for="dispatchNote">Dispatch note (optional)</label>
+          <input class="input" id="dispatchNote" name="delivery_notes" maxlength="200" value="${esc(order ? order.delivery_notes || "" : "")}" placeholder="e.g. Ring bell twice, carry UPI QR">
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">${assignOnly ? "Assign rider" : "Dispatch & Generate OTP"}</button>
+        </div>
+      </form>
+    `,
+    onMount(el, close) {
+      el.querySelector("#dispatchForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const f = e.target;
+        const payload = {
+          partner_id: Number(f.partner_id.value),
+          delivery_notes: f.delivery_notes.value.trim(),
+        };
+        try {
+          const url = assignOnly ? `/api/orders/${orderId}/assign-partner` : `/api/orders/${orderId}/dispatch`;
+          const res = await api(url, "POST", payload);
+          toast(
+            assignOnly
+              ? `Assigned ${res.delivery_partner_name}.`
+              : `Dispatched with ${res.delivery_partner_name}! OTP: ${res.delivery_otp}`,
+            "success",
+            5000
+          );
+          close();
+          await pollCore();
+          if (dash.tab === "dispatch") await loadDispatch();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    },
+  });
+}
+
+function openDeliverModal(orderId) {
+  const requireOtp = Boolean(dash.dispatch && dash.dispatch.require_delivery_otp);
+  openModal({
+    title: "Confirm order delivered",
+    bodyHtml: `
+      <form id="deliverForm">
+        <div class="field">
+          <label for="delOtp">Customer 4-digit handover OTP ${requireOtp ? "*" : "(optional)"}</label>
+          <input class="input" id="delOtp" name="otp" inputmode="numeric" maxlength="4" placeholder="e.g. 4829" ${requireOtp ? "required" : ""}>
+        </div>
+        <div class="check-row">
+          <label class="check-label"><input type="checkbox" name="mark_paid" id="delMarkPaid" checked> Collect payment &amp; mark Paid</label>
+        </div>
+        <div class="field" id="delPayWrap">
+          <label for="delPayMethod">Payment method</label>
+          <select class="select" id="delPayMethod" name="payment_method">
+            <option value="UPI">UPI</option>
+            <option value="Cash">Cash</option>
+            <option value="Card">Card</option>
+            <option value="Other">Other</option>
+          </select>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Confirm Delivered</button>
+        </div>
+      </form>
+    `,
+    onMount(el, close) {
+      el.querySelector("#delMarkPaid").onchange = (e) => {
+        el.querySelector("#delPayWrap").hidden = !e.target.checked;
+      };
+      el.querySelector("#deliverForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const f = e.target;
+        try {
+          const res = await api(`/api/orders/${orderId}/deliver`, "POST", {
+            otp: f.otp.value.trim(),
+            mark_paid: f.mark_paid.checked,
+            payment_method: f.payment_method.value,
+          });
+          toast(`Order ${res.code} marked ${res.status}!`, "success");
+          close();
+          await pollCore();
+          if (dash.tab === "dispatch") await loadDispatch();
         } catch (err) {
           toast(err.message, "error");
         }
@@ -990,6 +1332,7 @@ async function loadHistory() {
             <td>
               <span class="ticket-type-pill ${isDel ? "delivery" : "dine_in"}">${isDel ? "Delivery" : "Dine-in"}</span>
               <div style="font-size:12px;color:var(--ink-soft);margin-top:2px">${isDel ? esc(o.customer_phone || o.customer_name || "—") : "Table " + o.table_no}</div>
+              ${isDel && o.delivery_partner_name ? `<div style="font-size:11px;color:var(--info);font-weight:600">🛵 ${esc(o.delivery_partner_name)}</div>` : ""}
             </td>
             <td style="max-width:260px;font-size:12.5px">${o.items.map((it) => `${it.qty}× ${esc(it.item_name)}`).join(", ")}</td>
             <td style="white-space:nowrap">${prepCell}</td>
@@ -1461,6 +1804,7 @@ $("#soundToggleBtn").onclick = () => {
 };
 
 $("#addTableBtn").onclick = () => openTableModal(null);
+$("#addPartnerBtn").onclick = () => openPartnerModal(null);
 $("#zoneFilter").onchange = renderTables;
 $("#qrRegenBtn").onclick = loadQRCodes;
 $("#qrIncludeToken").onchange = loadQRCodes;
@@ -1538,6 +1882,7 @@ $("#settingsForm").onsubmit = async (e) => {
   payload.accepting_orders = f.accepting_orders.checked ? "1" : "0";
   payload.require_admin_otp = f.require_admin_otp.checked ? "1" : "0";
   payload.delivery_enabled = f.delivery_enabled.checked ? "1" : "0";
+  payload.require_delivery_otp = f.require_delivery_otp.checked ? "1" : "0";
   payload.gps_guard_enabled = f.gps_guard_enabled.checked ? "1" : "0";
   payload.gps_guard_require_dine_in = f.gps_guard_require_dine_in.checked ? "1" : "0";
   payload.gps_guard_require_delivery = f.gps_guard_require_delivery.checked ? "1" : "0";
@@ -1585,6 +1930,25 @@ document.addEventListener("click", async (e) => {
     }
     const oPay = e.target.closest("[data-order-pay]");
     if (oPay) return openPayModal(Number(oPay.dataset.orderPay));
+
+    const oDisp = e.target.closest("[data-order-dispatch]");
+    if (oDisp) {
+      const [id, mode] = oDisp.dataset.orderDispatch.split(":");
+      return openDispatchModal(Number(id), mode === "assign");
+    }
+    const oDeliv = e.target.closest("[data-order-deliver]");
+    if (oDeliv) return openDeliverModal(Number(oDeliv.dataset.orderDeliver));
+
+    const pEdit = e.target.closest("[data-partner-edit]");
+    if (pEdit) return openPartnerModal(JSON.parse(pEdit.dataset.partnerEdit));
+    const pDel = e.target.closest("[data-partner-del]");
+    if (pDel) {
+      const ok = await confirmDialog({ title: "Delete rider", message: "Remove this delivery partner from your fleet?", confirmText: "Delete", danger: true });
+      if (!ok) return;
+      await api(`/api/delivery-partners/${pDel.dataset.partnerDel}`, "DELETE");
+      toast("Rider deleted.", "success");
+      return loadDispatch();
+    }
 
     const prepAdj = e.target.closest("[data-prep-adj]");
     if (prepAdj) {

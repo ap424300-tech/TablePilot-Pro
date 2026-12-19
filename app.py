@@ -45,6 +45,7 @@ from config import (
     OTP_TTL_MINUTES,
     PAYMENT_METHODS,
     PORT,
+    RIDER_STATUSES,
     SECURE_COOKIES,
     SESSION_COOKIE_NAME,
     SESSION_TTL_HOURS,
@@ -55,6 +56,7 @@ from config import (
     TRUST_PROXY,
     TRUST_PROXY_HOPS,
     UPLOAD_DIR,
+    VEHICLE_TYPES,
 )
 from db import (
     close_db,
@@ -661,15 +663,21 @@ def track_order(code):
         return jsonify(error="Invalid order code format."), 400
     row = query_one(
         """
-        SELECT id, code, table_no, order_type, customer_name, customer_phone,
-               delivery_address, delivery_landmark,
-               gps_verified, gps_distance_m,
-               notes, status,
-               subtotal, tax_rate, tax_amount, service_charge, delivery_fee, total,
-               estimated_prep_min, actual_prep_min,
-               payment_status, payment_method, rejection_reason,
-               created, updated_at, accepted_at, ready_at, completed_at
-        FROM orders WHERE code = ?
+        SELECT o.id, o.code, o.table_no, o.order_type, o.customer_name, o.customer_phone,
+               o.delivery_address, o.delivery_landmark,
+               o.gps_verified, o.gps_distance_m,
+               o.notes, o.status,
+               o.subtotal, o.tax_rate, o.tax_amount, o.service_charge, o.delivery_fee, o.total,
+               o.estimated_prep_min, o.actual_prep_min,
+               o.delivery_partner_name, o.delivery_partner_phone, o.delivery_otp,
+               o.delivery_notes, o.dispatched_at, o.delivered_at,
+               dp.last_lat AS rider_lat, dp.last_lng AS rider_lng, dp.last_seen_at AS rider_last_seen_at,
+               dp.vehicle_type AS rider_vehicle_type, dp.vehicle_no AS rider_vehicle_no,
+               o.payment_status, o.payment_method, o.rejection_reason,
+               o.created, o.updated_at, o.accepted_at, o.ready_at, o.completed_at
+        FROM orders o
+        LEFT JOIN delivery_partners dp ON dp.id = o.delivery_partner_id
+        WHERE o.code = ?
         """,
         (norm_code,),
     )
@@ -1201,6 +1209,9 @@ def export_orders_csv():
             "Total",
             "Est. Prep (min)",
             "Actual Prep (min)",
+            "Delivery Partner",
+            "Dispatched At",
+            "Delivered At",
             "GPS Verified",
             "GPS Distance (m)",
             "Payment Status",
@@ -1230,6 +1241,9 @@ def export_orders_csv():
                 o["total"],
                 o.get("estimated_prep_min", ""),
                 o.get("actual_prep_min") if o.get("actual_prep_min") is not None else "",
+                csv_safe(o.get("delivery_partner_name", "")),
+                csv_safe(o.get("dispatched_at", "")),
+                csv_safe(o.get("delivered_at", "")),
                 "Yes" if o.get("gps_verified") else "No",
                 o.get("gps_distance_m") if o.get("gps_distance_m") is not None else "",
                 csv_safe(o["payment_status"]),
@@ -1287,6 +1301,14 @@ def update_order(order_id):
         return jsonify(updated)
 
     # Role-specific workflow guards
+    if role == "rider":
+        if (order.get("order_type") or "dine_in") != "delivery":
+            return jsonify(error="Riders can only update assigned delivery orders."), 403
+        if new_status not in ("Delivered", "Paid"):
+            return jsonify(error="Riders can only mark delivery orders Delivered or Paid."), 403
+        partner = _get_partner_for_user(g.staff["id"])
+        if partner and order.get("delivery_partner_id") != partner["id"]:
+            return jsonify(error="This delivery is not assigned to you."), 403
     if role == "waiter" and new_status in ("Preparing", "Ready"):
         return jsonify(error="Kitchen, manager, or admin role is required to mark orders preparing or ready."), 403
     if role == "kitchen" and new_status in ("Served", "Out for Delivery", "Delivered", "Paid"):
@@ -1315,6 +1337,9 @@ def update_order(order_id):
     payment_status = order["payment_status"]
     accepted_at = order["accepted_at"]
     ready_at = order.get("ready_at")
+    dispatched_at = order.get("dispatched_at")
+    delivered_at = order.get("delivered_at")
+    delivery_otp = order.get("delivery_otp") or ""
     actual_prep_min = order.get("actual_prep_min")
     completed_at = order["completed_at"]
     est_prep_min = new_prep_min if new_prep_min is not None else (order.get("estimated_prep_min") or 15)
@@ -1330,6 +1355,13 @@ def update_order(order_id):
                 actual_prep_min = max(1, int(round(mins)))
             except ValueError:
                 actual_prep_min = None
+    if new_status == "Out for Delivery":
+        if not dispatched_at:
+            dispatched_at = ts
+        if not delivery_otp:
+            delivery_otp = f"{secrets.randbelow(9000) + 1000}"
+    if new_status == "Delivered" and not delivered_at:
+        delivered_at = ts
     if new_status == "Paid":
         payment_status = "Paid"
         completed_at = ts
@@ -1344,6 +1376,7 @@ def update_order(order_id):
         SET status = ?, payment_status = ?, payment_method = ?,
             rejection_reason = CASE WHEN ? != '' THEN ? ELSE rejection_reason END,
             estimated_prep_min = ?, ready_at = ?, actual_prep_min = ?,
+            dispatched_at = ?, delivered_at = ?, delivery_otp = ?,
             handled_by = ?, updated_at = ?, accepted_at = ?, completed_at = ?
         WHERE id = ?
         """,
@@ -1356,6 +1389,9 @@ def update_order(order_id):
             est_prep_min,
             ready_at,
             actual_prep_min,
+            dispatched_at,
+            delivered_at,
+            delivery_otp,
             g.staff["display_name"],
             ts,
             accepted_at,
@@ -1363,6 +1399,9 @@ def update_order(order_id):
             order_id,
         ),
     )
+
+    if order.get("delivery_partner_id") and new_status in ("Out for Delivery", "Delivered", "Paid", "Rejected", "Cancelled"):
+        _sync_partner_availability(order["delivery_partner_id"])
 
     # Free table automatically if no other open orders remain on it (dine-in only)
     if new_status in ("Paid", "Rejected", "Cancelled") and order_type == "dine_in" and order["table_no"] >= 1:
@@ -1382,6 +1421,429 @@ def update_order(order_id):
         "orders",
         order["code"],
         f"{current_status} -> {new_status}" + (f" ({reason})" if reason else ""),
+    )
+    updated = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
+    attach_order_items([updated])
+    return jsonify(updated)
+
+
+# ---------------------------------------------------------------------------
+# Delivery Partners & Dispatch Workflow API
+# ---------------------------------------------------------------------------
+def _get_partner_for_user(user_id):
+    if user_id is None:
+        return None
+    return query_one("SELECT * FROM delivery_partners WHERE user_id = ? AND is_active = 1", (user_id,))
+
+
+def _sync_partner_availability(partner_id):
+    if not partner_id:
+        return
+    partner = query_one("SELECT id, status FROM delivery_partners WHERE id = ?", (partner_id,))
+    if not partner or partner["status"] == "Offline":
+        return
+    active_cnt = query_one(
+        """
+        SELECT COUNT(*) AS cnt FROM orders
+        WHERE delivery_partner_id = ? AND order_type = 'delivery' AND status = 'Out for Delivery'
+        """,
+        (partner_id,),
+    )["cnt"]
+    new_status = "On Delivery" if active_cnt > 0 else "Available"
+    if new_status != partner["status"]:
+        execute("UPDATE delivery_partners SET status = ? WHERE id = ?", (new_status, partner_id))
+
+
+def _partners_with_stats():
+    day_start = _parse_local_day_start_utc(0)
+    return query_all(
+        """
+        SELECT dp.*,
+               u.username AS linked_username,
+               (SELECT COUNT(*) FROM orders o
+                WHERE o.delivery_partner_id = dp.id
+                  AND o.order_type = 'delivery'
+                  AND o.status = 'Out for Delivery') AS active_deliveries,
+               (SELECT COUNT(*) FROM orders o
+                WHERE o.delivery_partner_id = dp.id
+                  AND o.order_type = 'delivery'
+                  AND o.status IN ('Delivered', 'Paid')
+                  AND COALESCE(o.delivered_at, o.completed_at, o.updated_at, o.created) >= ?) AS delivered_today
+        FROM delivery_partners dp
+        LEFT JOIN staff_users u ON u.id = dp.user_id
+        ORDER BY dp.is_active DESC, dp.status ASC, dp.name ASC
+        """,
+        (day_start,),
+    )
+
+
+@app.get("/api/delivery-partners")
+@require_roles("admin", "manager", "waiter", "rider")
+def list_delivery_partners():
+    rows = _partners_with_stats()
+    if g.staff["role"] == "rider":
+        rows = [r for r in rows if r.get("user_id") == g.staff["id"]]
+    return jsonify(rows)
+
+
+@app.post("/api/delivery-partners")
+@require_roles("admin", "manager")
+def create_delivery_partner():
+    data = json_body()
+    name = clean_text(data.get("name"), 80)
+    phone = clean_text(data.get("phone"), 30)
+    vehicle_type = clean_text(data.get("vehicle_type"), 24) or "Bike"
+    vehicle_no = clean_text(data.get("vehicle_no"), 32).upper()
+    status = clean_text(data.get("status"), 24) or "Available"
+    user_id = to_int(data.get("user_id"))
+
+    if len(name) < 2:
+        return jsonify(error="Partner name must be at least 2 characters."), 400
+    if not PHONE_RE.match(phone):
+        return jsonify(error="Please enter a valid phone number."), 400
+    if vehicle_type not in VEHICLE_TYPES:
+        vehicle_type = "Bike"
+    if status not in RIDER_STATUSES:
+        status = "Available"
+    if user_id is not None:
+        if not query_one("SELECT id FROM staff_users WHERE id = ?", (user_id,)):
+            return jsonify(error="Selected staff account was not found."), 400
+        if query_one("SELECT id FROM delivery_partners WHERE user_id = ?", (user_id,)):
+            return jsonify(error="This staff account is already linked to a delivery partner."), 409
+
+    cur = execute(
+        """
+        INSERT INTO delivery_partners(user_id, name, phone, vehicle_type, vehicle_no, status, is_active, created_at)
+        VALUES(?,?,?,?,?,?,1,?)
+        """,
+        (user_id, name, phone, vehicle_type, vehicle_no, status, now_iso()),
+    )
+    log_audit("partner_create", "delivery_partners", str(cur.lastrowid), f"{name} ({vehicle_type})")
+    row = query_one("SELECT * FROM delivery_partners WHERE id = ?", (cur.lastrowid,))
+    row["active_deliveries"] = 0
+    row["delivered_today"] = 0
+    return jsonify(row), 201
+
+
+@app.patch("/api/delivery-partners/<int:partner_id>")
+@require_roles("admin", "manager", "rider")
+def update_delivery_partner(partner_id):
+    partner = query_one("SELECT * FROM delivery_partners WHERE id = ?", (partner_id,))
+    if not partner:
+        return jsonify(error="Delivery partner not found."), 404
+    data = json_body()
+
+    if g.staff["role"] == "rider":
+        if partner.get("user_id") != g.staff["id"]:
+            return jsonify(error="You can only update your own rider profile."), 403
+        status = clean_text(data.get("status"), 24) or partner["status"]
+        if status not in RIDER_STATUSES:
+            return jsonify(error="Invalid rider status."), 400
+        execute("UPDATE delivery_partners SET status = ? WHERE id = ?", (status, partner_id))
+        return jsonify(query_one("SELECT * FROM delivery_partners WHERE id = ?", (partner_id,)))
+
+    name = clean_text(data.get("name"), 80) if "name" in data else partner["name"]
+    phone = clean_text(data.get("phone"), 30) if "phone" in data else partner["phone"]
+    vehicle_type = clean_text(data.get("vehicle_type"), 24) if "vehicle_type" in data else partner["vehicle_type"]
+    vehicle_no = clean_text(data.get("vehicle_no"), 32).upper() if "vehicle_no" in data else partner["vehicle_no"]
+    status = clean_text(data.get("status"), 24) if "status" in data else partner["status"]
+    is_active = int(bool(data["is_active"])) if "is_active" in data else partner["is_active"]
+    user_id = partner["user_id"]
+    if "user_id" in data:
+        raw_uid = data.get("user_id")
+        if raw_uid in (None, "", 0, "0"):
+            user_id = None
+        else:
+            uid = to_int(raw_uid)
+            if uid is None or not query_one("SELECT id FROM staff_users WHERE id = ?", (uid,)):
+                return jsonify(error="Invalid linked staff account."), 400
+            conflict = query_one("SELECT id FROM delivery_partners WHERE user_id = ? AND id != ?", (uid, partner_id))
+            if conflict:
+                return jsonify(error="That staff account is already linked to another rider."), 409
+            user_id = uid
+
+    if len(name) < 2:
+        return jsonify(error="Partner name must be at least 2 characters."), 400
+    if not PHONE_RE.match(phone):
+        return jsonify(error="Please enter a valid phone number."), 400
+    if vehicle_type not in VEHICLE_TYPES:
+        vehicle_type = "Bike"
+    if status not in RIDER_STATUSES:
+        return jsonify(error="Invalid rider status."), 400
+
+    execute(
+        """
+        UPDATE delivery_partners
+        SET user_id=?, name=?, phone=?, vehicle_type=?, vehicle_no=?, status=?, is_active=?
+        WHERE id=?
+        """,
+        (user_id, name, phone, vehicle_type, vehicle_no, status, is_active, partner_id),
+    )
+    log_audit("partner_update", "delivery_partners", str(partner_id), f"{name} (status={status}, active={is_active})")
+    return jsonify(query_one("SELECT * FROM delivery_partners WHERE id = ?", (partner_id,)))
+
+
+@app.post("/api/delivery-partners/<int:partner_id>/location")
+@require_roles("admin", "manager", "rider")
+def update_partner_location(partner_id):
+    partner = query_one("SELECT * FROM delivery_partners WHERE id = ?", (partner_id,))
+    if not partner:
+        return jsonify(error="Delivery partner not found."), 404
+    if g.staff["role"] == "rider" and partner.get("user_id") != g.staff["id"]:
+        return jsonify(error="You can only share location for your own rider profile."), 403
+    data = json_body()
+    coords = parse_coords(data.get("lat"), data.get("lng"))
+    if not coords:
+        return jsonify(error="Valid GPS latitude and longitude are required."), 400
+    ts = now_iso()
+    execute(
+        "UPDATE delivery_partners SET last_lat = ?, last_lng = ?, last_seen_at = ? WHERE id = ?",
+        (coords[0], coords[1], ts, partner_id),
+    )
+    return jsonify(ok=True, lat=coords[0], lng=coords[1], last_seen_at=ts)
+
+
+@app.delete("/api/delivery-partners/<int:partner_id>")
+@require_roles("admin", "manager")
+def delete_delivery_partner(partner_id):
+    partner = query_one("SELECT * FROM delivery_partners WHERE id = ?", (partner_id,))
+    if not partner:
+        return jsonify(error="Delivery partner not found."), 404
+    active_cnt = query_one(
+        "SELECT COUNT(*) AS cnt FROM orders WHERE delivery_partner_id = ? AND status = 'Out for Delivery'",
+        (partner_id,),
+    )["cnt"]
+    if active_cnt > 0:
+        return jsonify(error="Cannot delete a rider with active deliveries in progress."), 409
+    execute("DELETE FROM delivery_partners WHERE id = ?", (partner_id,))
+    log_audit("partner_delete", "delivery_partners", str(partner_id), partner["name"])
+    return jsonify(ok=True)
+
+
+@app.get("/api/dispatch/board")
+@require_roles("admin", "manager", "waiter", "rider")
+def dispatch_board():
+    day_start = _parse_local_day_start_utc(0)
+    is_rider = g.staff["role"] == "rider"
+    my_partner = _get_partner_for_user(g.staff["id"]) if is_rider else None
+
+    active_delivery = attach_order_items(
+        query_all(
+            """
+            SELECT o.*,
+                   dp.last_lat AS rider_lat, dp.last_lng AS rider_lng,
+                   dp.last_seen_at AS rider_last_seen_at,
+                   dp.vehicle_type AS rider_vehicle_type, dp.vehicle_no AS rider_vehicle_no
+            FROM orders o
+            LEFT JOIN delivery_partners dp ON dp.id = o.delivery_partner_id
+            WHERE o.order_type = 'delivery'
+              AND o.status IN ('New', 'Accepted', 'Preparing', 'Ready', 'Out for Delivery')
+            ORDER BY o.id ASC
+            """
+        )
+    )
+    delivered_today = attach_order_items(
+        query_all(
+            """
+            SELECT o.*,
+                   dp.vehicle_type AS rider_vehicle_type, dp.vehicle_no AS rider_vehicle_no
+            FROM orders o
+            LEFT JOIN delivery_partners dp ON dp.id = o.delivery_partner_id
+            WHERE o.order_type = 'delivery'
+              AND o.status IN ('Delivered', 'Paid')
+              AND COALESCE(o.delivered_at, o.completed_at, o.updated_at, o.created) >= ?
+            ORDER BY COALESCE(o.delivered_at, o.completed_at, o.updated_at, o.created) DESC
+            LIMIT 40
+            """,
+            (day_start,),
+        )
+    )
+
+    if is_rider:
+        pid = my_partner["id"] if my_partner else -1
+        active_delivery = [o for o in active_delivery if o.get("delivery_partner_id") == pid]
+        delivered_today = [o for o in delivered_today if o.get("delivery_partner_id") == pid]
+        partners = _partners_with_stats()
+        partners = [p for p in partners if p["id"] == pid]
+    else:
+        partners = _partners_with_stats()
+
+    preparing = [o for o in active_delivery if o["status"] in ("New", "Accepted", "Preparing")]
+    ready = [o for o in active_delivery if o["status"] == "Ready"]
+    out = [o for o in active_delivery if o["status"] == "Out for Delivery"]
+    settings = get_settings()
+
+    return jsonify(
+        preparing=preparing,
+        ready=ready,
+        out_for_delivery=out,
+        delivered_today=delivered_today,
+        partners=partners,
+        my_partner=my_partner,
+        require_delivery_otp=settings.get("require_delivery_otp", "0") == "1",
+        stats={
+            "preparing_count": len(preparing),
+            "ready_count": len(ready),
+            "out_count": len(out),
+            "delivered_today_count": len(delivered_today),
+            "available_riders": sum(1 for p in partners if p["is_active"] and p["status"] == "Available"),
+            "active_riders": sum(1 for p in partners if p["is_active"]),
+        },
+    )
+
+
+@app.post("/api/orders/<int:order_id>/assign-partner")
+@require_roles("admin", "manager", "waiter")
+def assign_delivery_partner(order_id):
+    order = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
+    if not order:
+        return jsonify(error="Order not found."), 404
+    if (order.get("order_type") or "dine_in") != "delivery":
+        return jsonify(error="Only delivery orders can be assigned to a rider."), 400
+    if order["status"] in ("Delivered", "Paid", "Rejected", "Cancelled"):
+        return jsonify(error="Cannot reassign a completed or cancelled delivery order."), 400
+
+    data = json_body()
+    partner_id = to_int(data.get("partner_id"))
+    old_partner_id = order.get("delivery_partner_id")
+    if not partner_id:
+        execute(
+            "UPDATE orders SET delivery_partner_id = NULL, delivery_partner_name = '', delivery_partner_phone = '', updated_at = ? WHERE id = ?",
+            (now_iso(), order_id),
+        )
+        if old_partner_id:
+            _sync_partner_availability(old_partner_id)
+        updated = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
+        attach_order_items([updated])
+        return jsonify(updated)
+
+    partner = query_one("SELECT * FROM delivery_partners WHERE id = ? AND is_active = 1", (partner_id,))
+    if not partner:
+        return jsonify(error="Selected delivery partner was not found or is inactive."), 404
+
+    note = clean_text(data.get("delivery_notes"), 200)
+    execute(
+        """
+        UPDATE orders
+        SET delivery_partner_id = ?, delivery_partner_name = ?, delivery_partner_phone = ?,
+            delivery_notes = CASE WHEN ? != '' THEN ? ELSE delivery_notes END,
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (partner["id"], partner["name"], partner["phone"], note, note, now_iso(), order_id),
+    )
+    if old_partner_id and old_partner_id != partner["id"]:
+        _sync_partner_availability(old_partner_id)
+    if order["status"] == "Out for Delivery":
+        _sync_partner_availability(partner["id"])
+    log_audit("order_assign_rider", "orders", order["code"], f"Assigned rider {partner['name']}")
+    updated = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
+    attach_order_items([updated])
+    return jsonify(updated)
+
+
+@app.post("/api/orders/<int:order_id>/dispatch")
+@require_roles("admin", "manager", "waiter")
+def dispatch_delivery_order(order_id):
+    order = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
+    if not order:
+        return jsonify(error="Order not found."), 404
+    if (order.get("order_type") or "dine_in") != "delivery":
+        return jsonify(error="Only delivery orders can be dispatched."), 400
+    if order["status"] not in ("Ready", "Out for Delivery"):
+        return jsonify(error=f"Order must be Ready before dispatch (currently '{order['status']}')."), 400
+
+    data = json_body()
+    partner_id = to_int(data.get("partner_id")) or order.get("delivery_partner_id")
+    if not partner_id:
+        return jsonify(error="Please select a delivery partner to dispatch this order."), 400
+    partner = query_one("SELECT * FROM delivery_partners WHERE id = ? AND is_active = 1", (partner_id,))
+    if not partner:
+        return jsonify(error="Selected delivery partner was not found or is inactive."), 404
+
+    old_partner_id = order.get("delivery_partner_id")
+    ts = now_iso()
+    otp = order.get("delivery_otp") or f"{secrets.randbelow(9000) + 1000}"
+    note = clean_text(data.get("delivery_notes"), 200)
+    dispatched_at = order.get("dispatched_at") or ts
+
+    execute(
+        """
+        UPDATE orders
+        SET status = 'Out for Delivery',
+            delivery_partner_id = ?, delivery_partner_name = ?, delivery_partner_phone = ?,
+            delivery_otp = ?, delivery_notes = CASE WHEN ? != '' THEN ? ELSE delivery_notes END,
+            dispatched_at = ?, handled_by = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (partner["id"], partner["name"], partner["phone"], otp, note, note, dispatched_at, g.staff["display_name"], ts, order_id),
+    )
+    if old_partner_id and old_partner_id != partner["id"]:
+        _sync_partner_availability(old_partner_id)
+    execute("UPDATE delivery_partners SET status = 'On Delivery' WHERE id = ? AND status != 'Offline'", (partner["id"],))
+    log_audit("order_dispatch", "orders", order["code"], f"Dispatched with {partner['name']} (OTP {otp})")
+
+    updated = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
+    attach_order_items([updated])
+    return jsonify(updated)
+
+
+@app.post("/api/orders/<int:order_id>/deliver")
+@require_roles("admin", "manager", "waiter", "rider")
+def deliver_order(order_id):
+    order = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
+    if not order:
+        return jsonify(error="Order not found."), 404
+    if (order.get("order_type") or "dine_in") != "delivery":
+        return jsonify(error="This endpoint is for delivery orders only."), 400
+    if order["status"] not in ("Out for Delivery", "Ready"):
+        return jsonify(error=f"Cannot mark order delivered from '{order['status']}'."), 400
+
+    if g.staff["role"] == "rider":
+        partner = _get_partner_for_user(g.staff["id"])
+        if not partner or order.get("delivery_partner_id") != partner["id"]:
+            return jsonify(error="This delivery is not assigned to you."), 403
+
+    data = json_body()
+    settings = get_settings()
+    require_otp = settings.get("require_delivery_otp", "0") == "1"
+    expected_otp = (order.get("delivery_otp") or "").strip()
+    given_otp = re.sub(r"\D", "", str(data.get("otp") or ""))
+
+    if require_otp and expected_otp and not given_otp:
+        return jsonify(error="Please enter the 4-digit delivery handover OTP from the customer."), 400
+    if given_otp and expected_otp and not secrets.compare_digest(given_otp.encode(), expected_otp.encode()):
+        return jsonify(error="Incorrect delivery OTP. Please confirm the code with the customer."), 400
+
+    mark_paid = bool(data.get("mark_paid", False))
+    payment_method = clean_text(data.get("payment_method"), 24)
+    if payment_method and payment_method not in PAYMENT_METHODS:
+        return jsonify(error="Invalid payment method."), 400
+
+    ts = now_iso()
+    new_status = "Paid" if mark_paid else "Delivered"
+    payment_status = "Paid" if mark_paid else order["payment_status"]
+    completed_at = ts if mark_paid else order["completed_at"]
+    if mark_paid and not payment_method:
+        payment_method = order["payment_method"] or "Cash"
+
+    execute(
+        """
+        UPDATE orders
+        SET status = ?, payment_status = ?, payment_method = ?,
+            delivered_at = COALESCE(delivered_at, ?), completed_at = ?,
+            handled_by = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (new_status, payment_status, payment_method or order["payment_method"], ts, completed_at, g.staff["display_name"], ts, order_id),
+    )
+    if order.get("delivery_partner_id"):
+        _sync_partner_availability(order["delivery_partner_id"])
+    log_audit(
+        "order_delivered",
+        "orders",
+        order["code"],
+        f"Marked {new_status}" + (f" ({payment_method})" if mark_paid else "") + (" · OTP verified" if given_otp else ""),
     )
     updated = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
     attach_order_items([updated])
@@ -2017,6 +2479,9 @@ def admin_summary():
         f"SELECT COUNT(*) AS cnt FROM orders WHERE order_type = 'delivery' AND status IN ({placeholders})",
         OPEN_ORDER_STATUSES,
     )["cnt"]
+    dispatch_queue = query_one(
+        "SELECT COUNT(*) AS cnt FROM orders WHERE order_type = 'delivery' AND status IN ('Ready', 'Out for Delivery')"
+    )["cnt"]
     new_enquiries = query_one("SELECT COUNT(*) AS cnt FROM enquiries WHERE status = 'New'")["cnt"]
     sold_out = query_one("SELECT COUNT(*) AS cnt FROM menu_items WHERE available = 0")["cnt"]
     occupied_tables = query_one("SELECT COUNT(*) AS cnt FROM restaurant_tables WHERE status = 'Occupied' AND is_active = 1")["cnt"]
@@ -2033,6 +2498,7 @@ def admin_summary():
         avg_order=avg_order,
         open_calls=open_calls,
         open_delivery=open_delivery,
+        dispatch_queue=dispatch_queue,
         new_enquiries=new_enquiries,
         sold_out=sold_out,
         occupied_tables=occupied_tables,
@@ -2212,6 +2678,7 @@ def admin_update_settings():
             "show_marketing_home",
             "require_admin_otp",
             "delivery_enabled",
+            "require_delivery_otp",
             "gps_guard_enabled",
             "gps_guard_require_dine_in",
             "gps_guard_require_delivery",
@@ -2444,6 +2911,7 @@ print(f"  Public site:      http://{HOST}:{PORT}/", flush=True)
 print(f"  Customer QR menu: http://{HOST}:{PORT}/menu.html?table=7", flush=True)
 print(f"  Delivery menu:    http://{HOST}:{PORT}/menu.html?mode=delivery", flush=True)
 print(f"  Kitchen KDS:      http://{HOST}:{PORT}/kitchen.html", flush=True)
+print(f"  Rider Portal:     http://{HOST}:{PORT}/rider.html", flush=True)
 print(f"  Staff dashboard:  http://{HOST}:{PORT}/staff.html", flush=True)
 if generated_pw:
     print(f"  Initial Admin:    username='admin'  password='{generated_pw}'", flush=True)

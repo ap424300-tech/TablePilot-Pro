@@ -24,7 +24,12 @@ TablePilot Pro is a full-stack restaurant QR ordering, kitchen operations, and a
 - **Quick 86 / Stock Control** to mark dishes sold out or back in stock in one tap directly from the kitchen.
 - **Recently Completed Today** recall list showing actual vs. estimated preparation times.
 
-### 3. Staff & Kitchen Dashboard (`/staff.html`)
+### 3. Dispatch & Rider Delivery Portal (`/rider.html` + Staff → Dispatch & Riders)
+- **Delivery Partner Fleet Management:** Create, edit, toggle (`Available` / `On Delivery` / `Offline`), delete riders, and optionally link them to a `rider` login account.
+- **3-Stage Dispatch Pipeline:** `Preparing & Ready` → `Out for Delivery` → `Delivered Today` with pre-assignment, rider reassignment, live customer & rider GPS links, and **4-digit Delivery Handover OTP** generation.
+- **Mobile Rider Portal (`/rider.html`):** Delivery partners view assigned orders, share live GPS (one-tap or auto-share), call customers, open turn-by-turn Google Maps navigation, and mark orders delivered with optional/enforced OTP verification and Cash/UPI/Card settlement.
+
+### 4. Staff & Kitchen Dashboard (`/staff.html`)
 - **Secure authentication** using named staff accounts (`scrypt`-hashed passwords + SHA-256-hashed `HttpOnly; SameSite=Lax` expiring server-side sessions), **6-digit Email/SMS OTP admin login** (with optional 2FA toggle after password sign-in), or optional quick kiosk PIN sign-in.
 - **Role-based access control (RBAC)** enforced server-side across four roles: `admin`, `manager`, `kitchen`, and `waiter`.
 - **Live Kanban order board** (`New`, `Accepted`, `Preparing`, `Ready`, `Served`) with accept, start prep, mark ready, mark served, settle payment (`Cash`, `UPI`, `Card`, `Other`), reject/cancel with reason modal, sound alert toggle, and live connection indicator.
@@ -99,6 +104,7 @@ chmod +x run_mac_linux.sh
 - **Customer QR menu:** `http://127.0.0.1:5000/menu.html?table=7`
 - **Staff & Admin dashboard:** `http://127.0.0.1:5000/staff.html`
 - **Kitchen Display (KDS):** `http://127.0.0.1:5000/kitchen.html`
+- **Rider Delivery Portal:** `http://127.0.0.1:5000/rider.html`
 
 > On first launch with an empty `staff_users` table, if `ADMIN_PASSWORD` is not set, a strong random password is generated and **printed once in the terminal**. Change it immediately after signing in.
 
@@ -178,6 +184,7 @@ Copy `.env.example` to `.env` for local configuration:
 **Staff & Admin (Session Cookie, Bearer Token, or `X-Staff-Pin`)**
 - Orders: `GET /api/orders`, `PATCH /api/orders/<id>`, `GET /api/orders/history`, `GET /api/orders/export.csv`
 - Kitchen KDS: `GET /api/kitchen/state` (open tickets, all-day dish batching, overdue count, completed today, avg prep time)
+- Dispatch & Riders: `GET /api/dispatch/board`, `GET/POST /api/delivery-partners`, `PATCH/DELETE /api/delivery-partners/<id>`, `POST /api/delivery-partners/<id>/location`, `POST /api/orders/<id>/assign-partner`, `POST /api/orders/<id>/dispatch`, `POST /api/orders/<id>/deliver`
 - Calls: `GET /api/calls`, `PATCH /api/calls/<id>`, `DELETE /api/calls/<id>`
 - Tables & QR: `GET /api/tables`, `POST /api/tables`, `PATCH /api/tables/<id>`, `DELETE /api/tables/<id>`, `POST /api/tables/<id>/rotate-qr`, `GET /api/tables/<id>/qr.svg`
 - Menu & Categories: `GET /api/menu/manage`, `POST /api/menu`, `PATCH /api/menu/<id>`, `DELETE /api/menu/<id>`, `POST /api/uploads/menu-image`, `GET /api/categories/manage`, `POST /api/categories`, `PATCH /api/categories/<id>`, `DELETE /api/categories/<id>`

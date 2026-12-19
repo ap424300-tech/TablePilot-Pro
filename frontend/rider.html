@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#122036">
+  <title>Rider Delivery Portal — TablePilot Pro</title>
+  <link rel="stylesheet" href="/styles/tokens.css">
+  <link rel="stylesheet" href="/styles/rider.css">
+</head>
+<body class="rider-body">
+  <main class="rider-login" id="riderLoginView" hidden>
+    <section class="rider-login-card">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:16px">
+        <span class="brand-mark">tp</span>
+        <div>
+          <h1 style="margin:0;font-size:21px">Rider Portal</h1>
+          <small style="color:var(--ink-muted)">Delivery Partner App</small>
+        </div>
+      </div>
+      <form id="riderLoginForm">
+        <div class="field">
+          <label for="riderUser">Username or Email</label>
+          <input class="input" id="riderUser" name="username" autocomplete="username" placeholder="ravi" required>
+        </div>
+        <div class="field">
+          <label for="riderPass">Password</label>
+          <input class="input" id="riderPass" name="password" type="password" autocomplete="current-password" placeholder="Enter password" required>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">Sign in</button>
+      </form>
+      <div id="riderLoginErr" class="rider-err" hidden></div>
+      <p style="margin:14px 0 0;font-size:12.5px;text-align:center;color:var(--ink-muted)">
+        <a href="/staff.html" style="color:var(--brand);font-weight:700">← Staff Portal</a>
+      </p>
+    </section>
+  </main>
+
+  <div class="rider-app" id="riderApp" hidden>
+    <header class="rider-header">
+      <div>
+        <strong id="riderName">Rider</strong>
+        <small id="riderSub">TablePilot Delivery</small>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button type="button" class="btn btn-sm" id="riderRefreshBtn" style="background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.2);color:#fff">↻</button>
+        <button type="button" class="btn btn-sm btn-danger" id="riderLogoutBtn">Logout</button>
+      </div>
+    </header>
+
+    <main class="rider-content">
+      <section class="rider-status-card" id="riderProfileCard" hidden>
+        <div>
+          <small style="color:var(--ink-muted);font-weight:700">MY STATUS</small>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:4px;flex-wrap:wrap">
+            <select class="select" id="riderStatusSel" style="width:auto;padding:6px 10px;font-weight:700">
+              <option value="Available">Available</option>
+              <option value="On Delivery">On Delivery</option>
+              <option value="Offline">Offline</option>
+            </select>
+            <button type="button" class="btn btn-sm btn-dark" id="riderShareGpsBtn">📍 Share GPS</button>
+            <label class="check-label" style="font-size:12.5px"><input type="checkbox" id="riderAutoGps"> Auto-share</label>
+          </div>
+          <small id="riderGpsText" style="display:block;color:var(--ink-muted);margin-top:6px"></small>
+        </div>
+      </section>
+
+      <div id="riderNoLinkBanner" class="rider-warn" hidden>
+        Your login account is not yet linked to a Delivery Partner profile. Ask an admin to link it under <strong>Staff Portal → Dispatch &amp; Riders</strong>.
+      </div>
+
+      <section>
+        <h2 class="rider-sec-title">Active Deliveries <span class="badge badge-featured" id="riderActiveCount">0</span></h2>
+        <div id="riderActiveList" class="rider-list"></div>
+      </section>
+
+      <section style="margin-top:20px">
+        <h2 class="rider-sec-title">Delivered Today <span class="badge badge-veg" id="riderDoneCount">0</span></h2>
+        <div id="riderDoneList" class="rider-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/rider.js"></script>
+</body>
+</html>
