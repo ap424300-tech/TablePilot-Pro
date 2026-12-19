@@ -16,7 +16,7 @@ TablePilot Pro is a full-stack restaurant QR ordering, kitchen operations, and a
 - **Service requests** (`Waiter`, `Bill`, `Water`, `Cutlery`, `Help`) with optional guest note and automatic duplicate prevention.
 
 ### 2. Staff & Kitchen Dashboard (`/staff.html`)
-- **Secure authentication** using named staff accounts (`scrypt`-hashed passwords + SHA-256-hashed `HttpOnly; SameSite=Lax` expiring server-side sessions) or optional quick kiosk PIN sign-in.
+- **Secure authentication** using named staff accounts (`scrypt`-hashed passwords + SHA-256-hashed `HttpOnly; SameSite=Lax` expiring server-side sessions), **6-digit Email/SMS OTP admin login** (with optional 2FA toggle after password sign-in), or optional quick kiosk PIN sign-in.
 - **Role-based access control (RBAC)** enforced server-side across four roles: `admin`, `manager`, `kitchen`, and `waiter`.
 - **Live Kanban order board** (`New`, `Accepted`, `Preparing`, `Ready`, `Served`) with accept, start prep, mark ready, mark served, settle payment (`Cash`, `UPI`, `Card`, `Other`), reject/cancel with reason modal, sound alert toggle, and live connection indicator.
 - **Service calls queue** with acknowledge/resolve workflow and resolution history.
@@ -109,6 +109,10 @@ Copy `.env.example` to `.env` for local configuration:
 - `SESSION_TTL_HOURS` — server-side session lifetime (default: `12`)
 - `DATABASE_PATH` — optional override for SQLite DB file path
 - `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `RESTAURANT_WHATSAPP_TO` — optional Meta WhatsApp Cloud API hook
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `SMTP_USE_TLS` — real Email OTP delivery & enquiry email alerts (for Gmail, use `smtp.gmail.com:465` with a 16-char Google App Password)
+- `SMS_API_URL`, `SMS_API_KEY` — optional SMS OTP gateway (e.g. Fast2SMS or JSON webhook)
+- `OTP_DEV_CONSOLE` — local dev fallback only (`true` prints OTP in server terminal when SMTP/SMS is not configured; keep `false` in production)
+- `OTP_TTL_MINUTES` — OTP expiry window (default: `5`)
 
 ---
 
@@ -126,7 +130,10 @@ Copy `.env.example` to `.env` for local configuration:
 - `POST /api/enquiries`
 
 **Authentication**
-- `POST /api/auth/login` (account or PIN)
+- `POST /api/auth/login` (account or PIN; returns `202` with `otp_required: true` when Admin OTP 2FA is enabled in Settings)
+- `GET /api/auth/otp/status`
+- `POST /api/auth/otp/request` (send 6-digit OTP via Email or SMS)
+- `POST /api/auth/otp/verify` (verify OTP & create session)
 - `POST /api/auth/logout`
 - `GET /api/auth/me`
 - `POST /api/auth/change-password`

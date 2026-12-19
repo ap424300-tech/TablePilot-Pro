@@ -31,8 +31,8 @@
 
 .login-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
   background: var(--surface-muted);
   padding: 4px;
   border-radius: 12px;

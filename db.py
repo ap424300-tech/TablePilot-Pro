@@ -6,7 +6,9 @@ from flask import g
 from werkzeug.security import generate_password_hash
 
 from config import (
+    ADMIN_EMAIL,
     ADMIN_PASSWORD,
+    ADMIN_PHONE,
     ADMIN_USERNAME,
     DB_PATH,
     DEFAULT_SETTINGS,
@@ -255,10 +257,25 @@ def init_db():
                 username TEXT NOT NULL UNIQUE,
                 full_name TEXT NOT NULL,
                 role TEXT NOT NULL,
+                email TEXT NOT NULL DEFAULT '',
+                phone TEXT NOT NULL DEFAULT '',
                 password_hash TEXT NOT NULL,
                 pin_hash TEXT,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 last_login_at TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS admin_otps(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES staff_users(id) ON DELETE CASCADE,
+                channel TEXT NOT NULL,
+                destination TEXT NOT NULL,
+                otp_hash TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                expires_at TEXT NOT NULL,
+                used_at TEXT,
+                ip_address TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             );
 
@@ -351,6 +368,9 @@ def init_db():
         _add_column_if_missing(conn, "enquiries", "staff_notes", "TEXT NOT NULL DEFAULT ''")
         _add_column_if_missing(conn, "enquiries", "updated_at", "TEXT")
 
+        _add_column_if_missing(conn, "staff_users", "email", "TEXT NOT NULL DEFAULT ''")
+        _add_column_if_missing(conn, "staff_users", "phone", "TEXT NOT NULL DEFAULT ''")
+
         # Indexes
         conn.executescript(
             """
@@ -363,6 +383,7 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_menu_category_id ON menu_items(category_id);
             CREATE INDEX IF NOT EXISTS idx_sessions_expires ON staff_sessions(expires_at);
             CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
+            CREATE INDEX IF NOT EXISTS idx_admin_otps_user ON admin_otps(user_id, used_at, expires_at);
             """
         )
 
@@ -474,8 +495,9 @@ def init_db():
                     (num, f"Table {num:02d}", zone, cap, secrets.token_urlsafe(12), ts),
                 )
 
-        # Clean up expired sessions
+        # Clean up expired sessions and old OTPs
         conn.execute("DELETE FROM staff_sessions WHERE expires_at <= ?", (ts,))
+        conn.execute("DELETE FROM admin_otps WHERE expires_at <= ? OR used_at IS NOT NULL", (ts,))
 
         # Seed initial admin user if no staff accounts exist
         if conn.execute("SELECT COUNT(*) FROM staff_users").fetchone()[0] == 0:
@@ -484,10 +506,10 @@ def init_db():
                 generated_admin_password = pw
             conn.execute(
                 """
-                INSERT INTO staff_users(username, full_name, role, password_hash, is_active, created_at)
-                VALUES(?, 'Restaurant Admin', 'admin', ?, 1, ?)
+                INSERT INTO staff_users(username, full_name, role, email, phone, password_hash, is_active, created_at)
+                VALUES(?, 'Ayush (Admin)', 'admin', ?, ?, ?, 1, ?)
                 """,
-                (ADMIN_USERNAME, generate_password_hash(pw, method="scrypt"), ts),
+                (ADMIN_USERNAME, ADMIN_EMAIL, ADMIN_PHONE, generate_password_hash(pw, method="scrypt"), ts),
             )
 
         conn.commit()

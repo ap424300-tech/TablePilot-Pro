@@ -37,6 +37,10 @@ from config import (
     MAX_IMAGE_BYTES,
     OPEN_ORDER_STATUSES,
     ORDER_STATUSES,
+    OTP_DEV_CONSOLE,
+    OTP_MAX_ATTEMPTS,
+    OTP_RESEND_COOLDOWN_SEC,
+    OTP_TTL_MINUTES,
     PAYMENT_METHODS,
     PORT,
     SECURE_COOKIES,
@@ -57,6 +61,15 @@ from db import (
     now_iso,
     query_all,
     query_one,
+)
+from otp_util import (
+    deliver_admin_otp,
+    hash_otp,
+    mask_email,
+    mask_phone,
+    notify_new_enquiry_email,
+    sms_configured,
+    smtp_configured,
 )
 from qr_util import qr_svg
 
@@ -549,12 +562,228 @@ def create_enquiry():
         (name, business, phone, email, interest, message, ts, ts),
     )
     public_limiter.record(ip_key, 600)
+    try:
+        rest_name = get_settings().get("restaurant_name", "TablePilot Pro")
+        notify_new_enquiry_email(name, business, phone, email, interest, message, rest_name)
+    except Exception as exc:
+        app.logger.warning("Enquiry email alert failed: %s", exc)
     return jsonify(message="Thank you! Your enquiry has been saved and our team will call you back."), 201
 
 
 # ---------------------------------------------------------------------------
 # Authentication API
 # ---------------------------------------------------------------------------
+def _find_staff_for_otp(identifier):
+    ident = clean_text(identifier, 120)
+    if not ident:
+        return None
+    low = ident.lower()
+    digits = re.sub(r"\D", "", ident)
+    row = query_one(
+        "SELECT * FROM staff_users WHERE lower(username) = ? OR lower(email) = ?",
+        (low, low),
+    )
+    if row:
+        return row
+    if len(digits) >= 10:
+        tail = digits[-10:]
+        for cand in query_all("SELECT * FROM staff_users WHERE phone != ''"):
+            cdigits = re.sub(r"\D", "", cand.get("phone") or "")
+            if len(cdigits) >= 10 and cdigits[-10:] == tail:
+                return cand
+    return None
+
+
+def _issue_admin_otp(user_row, channel="email"):
+    channel = "sms" if str(channel).lower() == "sms" else "email"
+    destination = (user_row.get("phone") if channel == "sms" else user_row.get("email")) or ""
+    destination = destination.strip()
+    if not destination:
+        label = "phone number" if channel == "sms" else "email address"
+        return None, (jsonify(error=f"No {label} is configured for this account."), 400)
+
+    # Resend cooldown check
+    latest = query_one(
+        "SELECT created_at FROM admin_otps WHERE user_id = ? AND channel = ? ORDER BY id DESC LIMIT 1",
+        (user_row["id"], channel),
+    )
+    if latest:
+        try:
+            elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(latest["created_at"])).total_seconds()
+            if elapsed < OTP_RESEND_COOLDOWN_SEC:
+                wait = int(OTP_RESEND_COOLDOWN_SEC - elapsed) + 1
+                return None, (jsonify(error=f"Please wait {wait} seconds before requesting another OTP."), 429)
+        except ValueError:
+            pass
+
+    otp_code = f"{secrets.randbelow(10**6):06d}"
+    now_dt = datetime.now(timezone.utc)
+    expires_dt = now_dt + timedelta(minutes=OTP_TTL_MINUTES)
+    rest_name = get_settings().get("restaurant_name", "TablePilot Pro")
+
+    try:
+        delivery_mode, message = deliver_admin_otp(channel, destination, user_row["full_name"], otp_code, rest_name)
+    except Exception as exc:
+        app.logger.warning("OTP delivery failed (%s): %s", channel, exc)
+        return None, (jsonify(error=str(exc)), 503)
+
+    # Invalidate older unused OTPs for this user and store only hash
+    conn = get_db()
+    conn.execute("UPDATE admin_otps SET used_at = ? WHERE user_id = ? AND used_at IS NULL", (now_iso(), user_row["id"]))
+    conn.execute(
+        """
+        INSERT INTO admin_otps(user_id, channel, destination, otp_hash, attempts, expires_at, ip_address, created_at)
+        VALUES(?, ?, ?, ?, 0, ?, ?, ?)
+        """,
+        (
+            user_row["id"],
+            channel,
+            destination,
+            hash_otp(user_row["id"], otp_code),
+            expires_dt.isoformat(timespec="seconds"),
+            client_ip(),
+            now_dt.isoformat(timespec="seconds"),
+        ),
+    )
+    conn.commit()
+
+    masked = mask_phone(destination) if channel == "sms" else mask_email(destination)
+    return {
+        "ok": True,
+        "channel": channel,
+        "delivery": delivery_mode,
+        "destination": masked,
+        "expires_in_minutes": OTP_TTL_MINUTES,
+        "cooldown_seconds": OTP_RESEND_COOLDOWN_SEC,
+        "message": message,
+    }, None
+
+
+def _build_login_response(user_id, username, display_name, role, method_label):
+    ts = now_iso()
+    if user_id is not None:
+        execute("UPDATE staff_users SET last_login_at = ? WHERE id = ?", (ts, user_id))
+    token, expires_at = create_session(user_id, display_name, role)
+    actor = {"display_name": display_name, "role": role}
+    log_audit("login", "auth", str(user_id or "pin"), f"Signed in ({method_label})", actor=actor)
+    resp = make_response(
+        jsonify(
+            user={
+                "id": user_id,
+                "username": username or "pin-kiosk",
+                "full_name": display_name,
+                "role": role,
+            },
+            token=token,
+            expires_at=expires_at,
+        )
+    )
+    resp.set_cookie(
+        SESSION_COOKIE_NAME,
+        token,
+        httponly=True,
+        samesite="Lax",
+        secure=SECURE_COOKIES,
+        max_age=SESSION_TTL_HOURS * 3600,
+        path="/",
+    )
+    return resp
+
+
+@app.get("/api/auth/otp/status")
+def otp_status():
+    return jsonify(
+        email_configured=smtp_configured(),
+        sms_configured=sms_configured(),
+        dev_console=OTP_DEV_CONSOLE,
+        ttl_minutes=OTP_TTL_MINUTES,
+    )
+
+
+@app.post("/api/auth/otp/request")
+def auth_otp_request():
+    ip_key = f"otp_req:{client_ip()}"
+    if login_limiter.is_limited(ip_key, 8, 300):
+        return jsonify(error="Too many OTP requests. Please wait 5 minutes."), 429
+
+    data = json_body()
+    identifier = clean_text(data.get("identifier") or data.get("username") or data.get("email"), 120)
+    channel = clean_text(data.get("channel"), 16).lower() or "email"
+    if not identifier:
+        return jsonify(error="Enter your admin username, email, or phone number."), 400
+
+    user_row = _find_staff_for_otp(identifier)
+    if not user_row or not user_row["is_active"]:
+        login_limiter.record(ip_key, 300)
+        return jsonify(error="No active staff account found for those details."), 404
+    if user_row["role"] not in ("admin", "manager"):
+        return jsonify(error="OTP login is enabled for admin and manager accounts."), 403
+
+    payload, err_resp = _issue_admin_otp(user_row, channel=channel)
+    if err_resp:
+        return err_resp
+    login_limiter.record(ip_key, 300)
+    log_audit(
+        "otp_requested",
+        "auth",
+        str(user_row["id"]),
+        f"OTP requested via {channel} ({payload['delivery']})",
+        actor={"display_name": user_row["full_name"], "role": user_row["role"]},
+    )
+    return jsonify(payload)
+
+
+@app.post("/api/auth/otp/verify")
+def auth_otp_verify():
+    ip_key = f"otp_ver:{client_ip()}"
+    if login_limiter.is_limited(ip_key, 15, 300):
+        return jsonify(error="Too many invalid OTP attempts. Please wait 5 minutes."), 429
+
+    data = json_body()
+    identifier = clean_text(data.get("identifier") or data.get("username") or data.get("email"), 120)
+    code = re.sub(r"\D", "", str(data.get("otp") or data.get("code") or ""))
+    if not identifier or len(code) != 6:
+        return jsonify(error="Enter your username/email and the 6-digit OTP."), 400
+
+    user_row = _find_staff_for_otp(identifier)
+    if not user_row or not user_row["is_active"]:
+        login_limiter.record(ip_key, 300)
+        return jsonify(error="Invalid account or OTP."), 401
+
+    otp_row = query_one(
+        """
+        SELECT * FROM admin_otps
+        WHERE user_id = ? AND used_at IS NULL
+        ORDER BY id DESC LIMIT 1
+        """,
+        (user_row["id"],),
+    )
+    if not otp_row:
+        return jsonify(error="No active OTP found. Please request a new code."), 401
+    if otp_row["expires_at"] <= now_iso():
+        execute("UPDATE admin_otps SET used_at = ? WHERE id = ?", (now_iso(), otp_row["id"]))
+        return jsonify(error="This OTP has expired. Please request a new code."), 401
+    if otp_row["attempts"] >= OTP_MAX_ATTEMPTS:
+        execute("UPDATE admin_otps SET used_at = ? WHERE id = ?", (now_iso(), otp_row["id"]))
+        return jsonify(error="Maximum attempts exceeded. Please request a new OTP."), 429
+
+    expected_hash = otp_row["otp_hash"]
+    given_hash = hash_otp(user_row["id"], code)
+    if not secrets.compare_digest(given_hash.encode("utf-8"), expected_hash.encode("utf-8")):
+        attempts = otp_row["attempts"] + 1
+        execute(
+            "UPDATE admin_otps SET attempts = ?, used_at = CASE WHEN ? >= ? THEN ? ELSE used_at END WHERE id = ?",
+            (attempts, attempts, OTP_MAX_ATTEMPTS, now_iso(), otp_row["id"]),
+        )
+        login_limiter.record(ip_key, 300)
+        left = max(0, OTP_MAX_ATTEMPTS - attempts)
+        return jsonify(error=f"Incorrect OTP. {left} attempt(s) remaining."), 401
+
+    execute("UPDATE admin_otps SET used_at = ? WHERE id = ?", (now_iso(), otp_row["id"]))
+    login_limiter.clear(ip_key)
+    return _build_login_response(user_row["id"], user_row["username"], user_row["full_name"], user_row["role"], f"OTP/{otp_row['channel']}")
+
+
 @app.post("/api/auth/login")
 def auth_login():
     data = json_body()
@@ -578,7 +807,6 @@ def auth_login():
             role = "admin"
             user_id = None
         else:
-            # Also check staff user personal PIN hashes
             candidates = query_all("SELECT id, username, full_name, role, pin_hash FROM staff_users WHERE is_active = 1 AND pin_hash IS NOT NULL")
             for cand in candidates:
                 if check_password_hash(cand["pin_hash"], pin):
@@ -594,8 +822,8 @@ def auth_login():
         if not username or not password:
             return jsonify(error="Username and password are required."), 400
         user_row = query_one(
-            "SELECT * FROM staff_users WHERE lower(username) = ?",
-            (username,),
+            "SELECT * FROM staff_users WHERE lower(username) = ? OR lower(email) = ?",
+            (username, username),
         )
         if not user_row or not check_password_hash(user_row["password_hash"], password):
             login_limiter.record(ip_key, 300)
@@ -603,40 +831,21 @@ def auth_login():
         if not user_row["is_active"]:
             return jsonify(error="This staff account is disabled. Contact an admin."), 403
         user_id = user_row["id"]
+        username = user_row["username"]
         display_name = user_row["full_name"]
         role = user_row["role"]
 
+        # Optional 2FA enforcement for admin accounts when enabled in Settings
+        require_otp = get_settings().get("require_admin_otp", "0") == "1"
+        if role == "admin" and require_otp:
+            ch = "email" if user_row.get("email") else "sms"
+            payload, err_resp = _issue_admin_otp(user_row, channel=ch)
+            if err_resp:
+                return err_resp
+            return jsonify(otp_required=True, identifier=user_row["username"], **payload), 202
+
     login_limiter.clear(ip_key)
-    ts = now_iso()
-    if user_id is not None:
-        execute("UPDATE staff_users SET last_login_at = ? WHERE id = ?", (ts, user_id))
-
-    token, expires_at = create_session(user_id, display_name, role)
-    actor = {"display_name": display_name, "role": role}
-    log_audit("login", "auth", str(user_id or "pin"), f"Signed in ({'PIN' if not user_row else 'password'})", actor=actor)
-
-    resp = make_response(
-        jsonify(
-            user={
-                "id": user_id,
-                "username": username or "pin-kiosk",
-                "full_name": display_name,
-                "role": role,
-            },
-            token=token,
-            expires_at=expires_at,
-        )
-    )
-    resp.set_cookie(
-        SESSION_COOKIE_NAME,
-        token,
-        httponly=True,
-        samesite="Lax",
-        secure=SECURE_COOKIES,
-        max_age=SESSION_TTL_HOURS * 3600,
-        path="/",
-    )
-    return resp
+    return _build_login_response(user_id, username, display_name, role, "PIN" if not user_row else "password")
 
 
 @app.post("/api/auth/logout")
@@ -1603,7 +1812,7 @@ def admin_update_settings():
         elif key == "service_charge_rate":
             v = max(0.0, min(25.0, to_float(raw_val, 0.0) or 0.0))
             val = f"{v:g}"
-        elif key in ("accepting_orders", "show_marketing_home"):
+        elif key in ("accepting_orders", "show_marketing_home", "require_admin_otp"):
             val = "1" if str(raw_val).lower() in ("1", "true", "yes") else "0"
         elif key == "order_prefix":
             val = re.sub(r"[^A-Z0-9]", "", str(raw_val).upper())[:4] or "TP"
@@ -1637,7 +1846,7 @@ def admin_update_settings():
 def list_staff():
     rows = query_all(
         """
-        SELECT id, username, full_name, role, is_active, last_login_at, created_at,
+        SELECT id, username, full_name, role, email, phone, is_active, last_login_at, created_at,
                CASE WHEN pin_hash IS NOT NULL THEN 1 ELSE 0 END AS has_pin
         FROM staff_users
         ORDER BY role, full_name
@@ -1650,9 +1859,11 @@ def list_staff():
 @require_roles("admin")
 def create_staff():
     data = json_body()
-    username = clean_text(data.get("username"), 32).lower()
+    username = clean_text(data.get("username"), 32)
     full_name = clean_text(data.get("full_name"), 80)
     role = clean_text(data.get("role"), 24).lower()
+    email = clean_text(data.get("email"), 120)
+    phone = clean_text(data.get("phone"), 30)
     password = str(data.get("password") or "")
     pin = clean_text(data.get("pin"), 12)
 
@@ -1662,31 +1873,38 @@ def create_staff():
         return jsonify(error="Full name is required."), 400
     if role not in STAFF_ROLES:
         return jsonify(error="Invalid role selected."), 400
+    if email and not EMAIL_RE.match(email):
+        return jsonify(error="Please enter a valid email address."), 400
+    if phone and not PHONE_RE.match(phone):
+        return jsonify(error="Please enter a valid phone number."), 400
     if len(password) < 8:
         return jsonify(error="Password must be at least 8 characters long."), 400
     if pin and (not pin.isdigit() or not (4 <= len(pin) <= 10)):
         return jsonify(error="Optional kiosk PIN must be 4-10 digits."), 400
-    if query_one("SELECT id FROM staff_users WHERE lower(username) = ?", (username,)):
+    if query_one("SELECT id FROM staff_users WHERE lower(username) = lower(?)", (username,)):
         return jsonify(error="Username is already taken."), 409
 
     cur = execute(
         """
-        INSERT INTO staff_users(username, full_name, role, password_hash, pin_hash, is_active, created_at)
-        VALUES(?,?,?,?,?,1,?)
+        INSERT INTO staff_users(username, full_name, role, email, phone, password_hash, pin_hash, is_active, created_at)
+        VALUES(?,?,?,?,?,?,?,?,?)
         """,
         (
             username,
             full_name,
             role,
+            email,
+            phone,
             generate_password_hash(password, method="scrypt"),
             generate_password_hash(pin, method="scrypt") if pin else None,
+            1,
             now_iso(),
         ),
     )
     log_audit("staff_create", "staff_users", str(cur.lastrowid), f"{username} ({role})")
     return jsonify(
         query_one(
-            "SELECT id, username, full_name, role, is_active, last_login_at, created_at FROM staff_users WHERE id = ?",
+            "SELECT id, username, full_name, role, email, phone, is_active, last_login_at, created_at FROM staff_users WHERE id = ?",
             (cur.lastrowid,),
         )
     ), 201
@@ -1701,10 +1919,16 @@ def update_staff(user_id):
     data = json_body()
     full_name = clean_text(data.get("full_name"), 80) if "full_name" in data else user["full_name"]
     role = clean_text(data.get("role"), 24).lower() if "role" in data else user["role"]
+    email = clean_text(data.get("email"), 120) if "email" in data else user.get("email", "")
+    phone = clean_text(data.get("phone"), 30) if "phone" in data else user.get("phone", "")
     is_active = int(bool(data["is_active"])) if "is_active" in data else user["is_active"]
 
     if role not in STAFF_ROLES:
         return jsonify(error="Invalid role."), 400
+    if email and not EMAIL_RE.match(email):
+        return jsonify(error="Please enter a valid email address."), 400
+    if phone and not PHONE_RE.match(phone):
+        return jsonify(error="Please enter a valid phone number."), 400
     if user["role"] == "admin" and (role != "admin" or not is_active):
         active_admins = query_one(
             "SELECT COUNT(*) AS cnt FROM staff_users WHERE role = 'admin' AND is_active = 1 AND id != ?",
@@ -1733,15 +1957,15 @@ def update_staff(user_id):
             return jsonify(error="PIN must be 4-10 digits or empty to clear."), 400
 
     execute(
-        "UPDATE staff_users SET full_name=?, role=?, is_active=?, password_hash=?, pin_hash=? WHERE id=?",
-        (full_name or user["full_name"], role, is_active, pw_hash, pin_hash, user_id),
+        "UPDATE staff_users SET full_name=?, role=?, email=?, phone=?, is_active=?, password_hash=?, pin_hash=? WHERE id=?",
+        (full_name or user["full_name"], role, email, phone, is_active, pw_hash, pin_hash, user_id),
     )
     if not is_active:
         execute("DELETE FROM staff_sessions WHERE user_id = ?", (user_id,))
     log_audit("staff_update", "staff_users", str(user_id), f"{user['username']} (role={role}, active={is_active})")
     return jsonify(
         query_one(
-            "SELECT id, username, full_name, role, is_active, last_login_at, created_at FROM staff_users WHERE id = ?",
+            "SELECT id, username, full_name, role, email, phone, is_active, last_login_at, created_at FROM staff_users WHERE id = ?",
             (user_id,),
         )
     )

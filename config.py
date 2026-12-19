@@ -42,8 +42,26 @@ ENV_STAFF_PIN = os.environ.get("STAFF_PIN", "").strip()
 STAFF_PIN = ENV_STAFF_PIN or f"{secrets.randbelow(10**6):06d}"
 STAFF_PIN_IS_AUTO = not bool(ENV_STAFF_PIN)
 
-ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin").strip().lower() or "admin"
+ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "Ayush15").strip() or "Ayush15"
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "").strip()
+ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "ap424300@gmail.com").strip()
+ADMIN_PHONE = os.environ.get("ADMIN_PHONE", "+91 7535970735").strip()
+
+# Email / OTP settings (configure SMTP_* in .env for real Gmail/SMTP delivery)
+SMTP_HOST = os.environ.get("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.environ.get("SMTP_PORT", "465"))
+SMTP_USER = os.environ.get("SMTP_USER", "").strip()
+SMTP_PASS = os.environ.get("SMTP_PASS", "").strip()
+SMTP_FROM = os.environ.get("SMTP_FROM", "").strip() or SMTP_USER or ADMIN_EMAIL
+SMTP_USE_TLS = os.environ.get("SMTP_USE_TLS", "").lower() in ("1", "true", "yes")
+OTP_TTL_MINUTES = max(2, min(15, int(os.environ.get("OTP_TTL_MINUTES", "5"))))
+OTP_DEV_CONSOLE = os.environ.get("OTP_DEV_CONSOLE", "").lower() in ("1", "true", "yes")
+OTP_MAX_ATTEMPTS = 5
+OTP_RESEND_COOLDOWN_SEC = 45
+
+# Optional SMS OTP gateway (generic JSON POST webhook or Fast2SMS)
+SMS_API_URL = os.environ.get("SMS_API_URL", "").strip()
+SMS_API_KEY = os.environ.get("SMS_API_KEY", "").strip()
 
 ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_IMAGE_BYTES = 3 * 1024 * 1024  # 3 MB
@@ -88,8 +106,8 @@ DEFAULT_SETTINGS = {
     "restaurant_name": "Kesari Cafe",
     "tagline": "Warm North Indian Kitchen & Beverage Bar",
     "address": "12 MG Road, Indiranagar, Bengaluru",
-    "phone": "+91 98765 43210",
-    "email": "hello@kesaricafe.example",
+    "phone": "+91 7535970735",
+    "email": "ap424300@gmail.com",
     "currency_symbol": "₹",
     "gst_rate": "5",
     "service_charge_rate": "0",
@@ -97,6 +115,7 @@ DEFAULT_SETTINGS = {
     "fssai_no": "",
     "gst_number": "",
     "accepting_orders": "1",
+    "require_admin_otp": "0",
     "order_prefix": "TP",
     "announcement": "Freshly prepared to order — pay at the counter after your meal.",
     "show_marketing_home": "1",

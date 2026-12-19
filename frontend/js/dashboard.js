@@ -1029,7 +1029,7 @@ async function loadStaff() {
   const isAdmin = can("admin");
   $("#staffTable").innerHTML = `
     <table class="data-table">
-      <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>PIN Set</th><th>Status</th><th>Last login</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Contact</th><th>PIN</th><th>Status</th><th>Last login</th><th>Actions</th></tr></thead>
       <tbody>
         ${rows
           .map(
@@ -1038,6 +1038,7 @@ async function loadStaff() {
             <td><strong>${esc(u.full_name)}</strong></td>
             <td>${esc(u.username)}</td>
             <td><span class="role-tag">${esc(u.role)}</span></td>
+            <td style="font-size:12px;color:var(--ink-soft)">${esc(u.email || "—")}${u.phone ? `<br>${esc(u.phone)}` : ""}</td>
             <td>${u.has_pin ? "Yes" : "No"}</td>
             <td><span class="status-pill ${u.is_active ? "st-active" : "st-inactive"}">${u.is_active ? "Active" : "Disabled"}</span></td>
             <td>${formatDateTime(u.last_login_at)}</td>
@@ -1069,13 +1070,15 @@ function openStaffModal(user = null) {
         <div class="form-grid">
           <div class="field"><label>Username *</label><input class="input" name="username" value="${esc(isEdit ? user.username : "")}" ${isEdit ? "disabled" : "required"} minlength="3" maxlength="32"></div>
           <div class="field"><label>Full name *</label><input class="input" name="full_name" value="${esc(isEdit ? user.full_name : "")}" required maxlength="80"></div>
+          <div class="field"><label>Email (for OTP)</label><input class="input" name="email" type="email" maxlength="120" value="${esc(isEdit ? user.email || "" : "")}" placeholder="ap424300@gmail.com"></div>
+          <div class="field"><label>Phone (for SMS OTP)</label><input class="input" name="phone" type="tel" maxlength="30" value="${esc(isEdit ? user.phone || "" : "")}" placeholder="+91 7535970735"></div>
           <div class="field"><label>Role *</label>
             <select class="select" name="role">
               ${STAFF_ROLES.map((r) => `<option value="${r}" ${(isEdit ? user.role : "waiter") === r ? "selected" : ""}>${r}</option>`).join("")}
             </select>
           </div>
           <div class="field"><label>${isEdit ? "New password (optional)" : "Password (min 8 chars) *"}</label><input class="input" name="password" type="password" minlength="8" ${isEdit ? "" : "required"}></div>
-          <div class="field"><label>Optional kiosk PIN (4-10 digits)</label><input class="input" name="pin" type="password" inputmode="numeric" placeholder="${isEdit ? "Leave blank to keep/clear" : "Optional"}"></div>
+          <div class="field"><label>Optional kiosk PIN (4-10 digits)</label><input class="input" name="pin" type="password" inputmode="numeric" placeholder="${isEdit ? "Leave blank to keep" : "Optional"}"></div>
         </div>
         ${isEdit ? `<div class="check-row"><label class="check-label"><input type="checkbox" name="is_active" ${user.is_active ? "checked" : ""}> Account active</label></div>` : ""}
         <div class="modal-actions">
@@ -1090,6 +1093,8 @@ function openStaffModal(user = null) {
         const f = e.target;
         const payload = {
           full_name: f.full_name.value,
+          email: f.email.value.trim(),
+          phone: f.phone.value.trim(),
           role: f.role.value,
         };
         if (!isEdit) payload.username = f.username.value;
@@ -1187,14 +1192,36 @@ function openChangePasswordModal() {
 /* ------------------------------------------------------------------
    Global Event Bindings
 ------------------------------------------------------------------- */
+let _otpCooldownTimer = null;
+
+function setLoginMode(mode) {
+  $$("[data-login-mode]").forEach((b) => b.classList.toggle("active", b.dataset.loginMode === mode));
+  $("#accountLoginForm").hidden = mode !== "account";
+  $("#otpLoginForm").hidden = mode !== "otp";
+  $("#pinLoginForm").hidden = mode !== "pin";
+  $("#loginError").hidden = true;
+}
+
+function startOtpCooldown(seconds = 45) {
+  clearInterval(_otpCooldownTimer);
+  const btn = $("#sendOtpBtn");
+  let left = seconds;
+  btn.disabled = true;
+  btn.textContent = `Resend OTP in ${left}s`;
+  _otpCooldownTimer = setInterval(() => {
+    left -= 1;
+    if (left <= 0) {
+      clearInterval(_otpCooldownTimer);
+      btn.disabled = false;
+      btn.textContent = "Resend 6-digit OTP";
+    } else {
+      btn.textContent = `Resend OTP in ${left}s`;
+    }
+  }, 1000);
+}
+
 $$("[data-login-mode]").forEach((tab) => {
-  tab.onclick = () => {
-    $$("[data-login-mode]").forEach((b) => b.classList.toggle("active", b === tab));
-    const isPin = tab.dataset.loginMode === "pin";
-    $("#accountLoginForm").hidden = isPin;
-    $("#pinLoginForm").hidden = !isPin;
-    $("#loginError").hidden = true;
-  };
+  tab.onclick = () => setLoginMode(tab.dataset.loginMode);
 });
 
 async function handleLogin(payload) {
@@ -1203,6 +1230,18 @@ async function handleLogin(payload) {
   errEl.hidden = true;
   try {
     const res = await api("/api/auth/login", "POST", payload);
+    if (res && res.otp_required) {
+      setLoginMode("otp");
+      $("#otpIdentifier").value = res.identifier || payload.username || "";
+      $("#otpVerifyBox").hidden = false;
+      const infoEl = $("#otpInfo");
+      infoEl.textContent = res.message || `OTP sent to ${res.destination}.`;
+      infoEl.hidden = false;
+      startOtpCooldown(res.cooldown_seconds || 45);
+      $("#otpCode").focus();
+      toast("OTP verification required for admin login.", "info");
+      return;
+    }
     toast(`Welcome back, ${res.user.full_name}!`, "success");
     await enterDashboard(res.user);
   } catch (err) {
@@ -1210,6 +1249,66 @@ async function handleLogin(payload) {
     errEl.hidden = false;
   }
 }
+
+$("#sendOtpBtn").onclick = async () => {
+  initAudio();
+  const errEl = $("#loginError");
+  const infoEl = $("#otpInfo");
+  errEl.hidden = true;
+  infoEl.hidden = true;
+  const identifier = $("#otpIdentifier").value.trim();
+  const channel = $("#otpChannel").value;
+  if (!identifier) {
+    errEl.textContent = "Enter your admin username, email, or phone number.";
+    errEl.hidden = false;
+    return;
+  }
+  const btn = $("#sendOtpBtn");
+  btn.disabled = true;
+  btn.textContent = "Sending OTP…";
+  try {
+    const res = await api("/api/auth/otp/request", "POST", { identifier, channel });
+    $("#otpVerifyBox").hidden = false;
+    infoEl.textContent = res.message || `OTP sent to ${res.destination}.`;
+    infoEl.hidden = false;
+    startOtpCooldown(res.cooldown_seconds || 45);
+    $("#otpCode").focus();
+    toast(res.message || "OTP sent!", "success");
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.hidden = false;
+    btn.disabled = false;
+    btn.textContent = "Send 6-digit OTP";
+  }
+};
+
+$("#otpLoginForm").onsubmit = async (e) => {
+  e.preventDefault();
+  initAudio();
+  const errEl = $("#loginError");
+  errEl.hidden = true;
+  const identifier = $("#otpIdentifier").value.trim();
+  const otp = $("#otpCode").value.replace(/\D/g, "");
+  if (!identifier || otp.length !== 6) {
+    errEl.textContent = "Enter the 6-digit OTP sent to you.";
+    errEl.hidden = false;
+    return;
+  }
+  const btn = $("#verifyOtpBtn");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/auth/otp/verify", "POST", { identifier, otp });
+    clearInterval(_otpCooldownTimer);
+    $("#otpCode").value = "";
+    toast(`Welcome back, ${res.user.full_name}!`, "success");
+    await enterDashboard(res.user);
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.hidden = false;
+  } finally {
+    btn.disabled = false;
+  }
+};
 
 $("#accountLoginForm").onsubmit = (e) => {
   e.preventDefault();
@@ -1261,6 +1360,7 @@ $("#settingsForm").onsubmit = async (e) => {
   const f = e.target;
   const payload = Object.fromEntries(new FormData(f));
   payload.accepting_orders = f.accepting_orders.checked ? "1" : "0";
+  payload.require_admin_otp = f.require_admin_otp.checked ? "1" : "0";
   try {
     const saved = await api("/api/admin/settings", "PATCH", payload);
     setCurrencySymbol(saved.currency_symbol);

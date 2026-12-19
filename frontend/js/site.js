@@ -17,6 +17,13 @@ async function loadSiteData() {
     $$("[data-rest-tagline]").forEach((el) => (el.textContent = rest.tagline || ""));
     $$("[data-rest-address]").forEach((el) => (el.textContent = rest.address || "Visit us in person"));
     $$("[data-rest-phone]").forEach((el) => (el.textContent = rest.phone || ""));
+    $$("[data-rest-phone-link]").forEach((el) => {
+      if (rest.phone) el.href = "tel:" + rest.phone.replace(/[^\d+]/g, "");
+    });
+    $$("[data-rest-email]").forEach((el) => (el.textContent = rest.email || ""));
+    $$("[data-rest-email-link]").forEach((el) => {
+      if (rest.email) el.href = "mailto:" + rest.email;
+    });
     $$("[data-rest-hours]").forEach((el) => (el.textContent = rest.opening_hours || ""));
     $$("[data-rest-tables]").forEach((el) => (el.textContent = String(rest.active_tables || 20)));
     $$("[data-rest-dishes]").forEach((el) => (el.textContent = String(rest.available_dishes || 0)));

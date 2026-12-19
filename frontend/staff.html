@@ -21,20 +21,45 @@
       </div>
 
       <div class="login-tabs" role="tablist">
-        <button type="button" class="login-tab active" data-login-mode="account">Account Login</button>
+        <button type="button" class="login-tab active" data-login-mode="account">Password</button>
+        <button type="button" class="login-tab" data-login-mode="otp">Admin OTP</button>
         <button type="button" class="login-tab" data-login-mode="pin">Quick PIN</button>
       </div>
 
       <form id="accountLoginForm">
         <div class="field">
-          <label for="loginUsername">Username</label>
-          <input class="input" id="loginUsername" name="username" autocomplete="username" placeholder="admin" required>
+          <label for="loginUsername">Username or Email</label>
+          <input class="input" id="loginUsername" name="username" autocomplete="username" placeholder="Ayush15" required>
         </div>
         <div class="field">
           <label for="loginPassword">Password</label>
           <input class="input" id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
         </div>
         <button class="btn btn-primary btn-block" type="submit">Sign in</button>
+      </form>
+
+      <form id="otpLoginForm" hidden>
+        <div class="field">
+          <label for="otpIdentifier">Admin Username, Email, or Phone</label>
+          <input class="input" id="otpIdentifier" name="identifier" autocomplete="username" placeholder="Ayush15 or ap424300@gmail.com" required>
+        </div>
+        <div class="field">
+          <label for="otpChannel">Send OTP via</label>
+          <select class="select" id="otpChannel" name="channel">
+            <option value="email">Email OTP (SMTP)</option>
+            <option value="sms">SMS OTP (Gateway)</option>
+          </select>
+        </div>
+        <button class="btn btn-dark btn-block" type="button" id="sendOtpBtn">Send 6-digit OTP</button>
+
+        <div id="otpVerifyBox" hidden style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">
+          <div class="field">
+            <label for="otpCode">Enter 6-digit OTP</label>
+            <input class="input" id="otpCode" name="otp" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" style="letter-spacing:6px;text-align:center;font-weight:800;font-size:18px">
+          </div>
+          <button class="btn btn-primary btn-block" type="submit" id="verifyOtpBtn">Verify OTP &amp; Sign in</button>
+        </div>
+        <div id="otpInfo" class="form-feedback ok" style="margin-top:10px" hidden></div>
       </form>
 
       <form id="pinLoginForm" hidden>
@@ -273,6 +298,7 @@
             <div class="field"><label>Guest menu announcement</label><input class="input" name="announcement" maxlength="200"></div>
             <div class="check-row">
               <label class="check-label"><input type="checkbox" name="accepting_orders" id="settingAccepting"> Accepting new QR orders</label>
+              <label class="check-label"><input type="checkbox" name="require_admin_otp" id="settingRequireOtp"> Require OTP verification after Admin password sign-in</label>
             </div>
             <button type="submit" class="btn btn-primary">Save settings</button>
           </form>
