@@ -38,6 +38,7 @@ from config import (
     MAX_IMAGE_BYTES,
     OPEN_ORDER_STATUSES,
     ORDER_STATUSES,
+    ORDER_TYPES,
     OTP_DEV_CONSOLE,
     OTP_MAX_ATTEMPTS,
     OTP_RESEND_COOLDOWN_SEC,
@@ -74,6 +75,7 @@ from otp_util import (
     sms_configured,
     smtp_configured,
 )
+from geo_util import evaluate_gps_guard, format_distance, get_gps_config, parse_coords
 from qr_util import qr_svg
 
 app = Flask(__name__, static_folder=FRONTEND_DIR, static_url_path="")
@@ -96,7 +98,7 @@ def add_security_headers(resp):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(self)")
     if SECURE_COOKIES or request.is_secure:
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     if request.path.startswith("/api/"):
@@ -187,34 +189,42 @@ def get_active_table(table_number):
     )
 
 
-def calc_totals(subtotal, settings):
+def calc_totals(subtotal, settings, order_type="dine_in"):
     gst_rate = max(0.0, min(28.0, to_float(settings.get("gst_rate"), 5.0) or 0.0))
     sc_rate = max(0.0, min(25.0, to_float(settings.get("service_charge_rate"), 0.0) or 0.0))
     tax_amount = int(round(subtotal * gst_rate / 100.0))
-    service_charge = int(round(subtotal * sc_rate / 100.0))
-    total = subtotal + tax_amount + service_charge
+    service_charge = int(round(subtotal * sc_rate / 100.0)) if order_type == "dine_in" else 0
+    delivery_fee = 0
+    if order_type == "delivery":
+        base_fee = max(0, to_int(settings.get("delivery_fee"), 40) or 0)
+        free_above = max(0, to_int(settings.get("free_delivery_above"), 0) or 0)
+        if subtotal > 0 and not (free_above > 0 and subtotal >= free_above):
+            delivery_fee = base_fee
+    total = subtotal + tax_amount + service_charge + delivery_fee
     return {
         "subtotal": subtotal,
         "tax_rate": gst_rate,
         "tax_amount": tax_amount,
-        "service_charge_rate": sc_rate,
+        "service_charge_rate": sc_rate if order_type == "dine_in" else 0.0,
         "service_charge": service_charge,
+        "delivery_fee": delivery_fee,
         "total": total,
     }
 
 
-def _send_whatsapp_order_notice(order_code, table_num, total, currency="₹"):
+def _send_whatsapp_order_notice(order_code, table_num, total, currency="₹", order_type="dine_in", address=""):
     """Optional Meta WhatsApp Cloud API notification. No-op unless configured."""
     token = os.environ.get("WHATSAPP_TOKEN")
     phone_id = os.environ.get("WHATSAPP_PHONE_NUMBER_ID")
     recipient = os.environ.get("RESTAURANT_WHATSAPP_TO")
     if not (token and phone_id and recipient):
         return
+    label = f"DELIVERY ({address[:60]})" if order_type == "delivery" else f"Table {table_num}"
     payload = {
         "messaging_product": "whatsapp",
         "to": recipient,
         "type": "text",
-        "text": {"body": f"New TablePilot order {order_code} · Table {table_num} · {currency}{total}"},
+        "text": {"body": f"New TablePilot order {order_code} · {label} · {currency}{total}"},
     }
     req = urllib.request.Request(
         f"https://graph.facebook.com/v21.0/{phone_id}/messages",
@@ -230,6 +240,7 @@ def _send_whatsapp_order_notice(order_code, table_num, total, currency="₹"):
 
 
 def _public_settings_payload(settings):
+    gps_cfg = get_gps_config(settings)
     return {
         "restaurant_name": settings.get("restaurant_name", "Kesari Cafe"),
         "tagline": settings.get("tagline", ""),
@@ -244,6 +255,20 @@ def _public_settings_payload(settings):
         "gst_number": settings.get("gst_number", ""),
         "accepting_orders": settings.get("accepting_orders", "1") == "1",
         "announcement": settings.get("announcement", ""),
+        "delivery_enabled": settings.get("delivery_enabled", "1") == "1",
+        "delivery_fee": max(0, to_int(settings.get("delivery_fee"), 40) or 0),
+        "free_delivery_above": max(0, to_int(settings.get("free_delivery_above"), 499) or 0),
+        "delivery_min_order": max(0, to_int(settings.get("delivery_min_order"), 150) or 0),
+        "delivery_eta_min": max(10, to_int(settings.get("delivery_eta_min"), 35) or 35),
+        "delivery_max_km": gps_cfg["delivery_max_km"],
+        "gps_guard_enabled": gps_cfg["enabled"],
+        "gps_guard_configured": gps_cfg["configured"],
+        "gps_guard_require_dine_in": gps_cfg["require_dine_in"],
+        "gps_guard_require_delivery": gps_cfg["require_delivery"],
+        "gps_radius_m": gps_cfg["radius_m"],
+        "gps_max_accuracy_m": gps_cfg["max_accuracy_m"],
+        "restaurant_lat": gps_cfg["restaurant_lat"],
+        "restaurant_lng": gps_cfg["restaurant_lng"],
     }
 
 
@@ -374,6 +399,40 @@ def public_menu():
     return jsonify(query_all(sql, tuple(params)))
 
 
+@app.post("/api/gps/check")
+def check_gps():
+    ip_key = f"gps:{client_ip()}"
+    if public_limiter.is_limited(ip_key, 60, 300):
+        return jsonify(error="Too many location checks. Please wait a moment."), 429
+    public_limiter.record(ip_key, 300)
+
+    data = json_body()
+    order_type = clean_text(data.get("order_type"), 16).lower() or "dine_in"
+    if order_type not in ORDER_TYPES:
+        return jsonify(error="Invalid order type."), 400
+    settings = get_settings()
+    result = evaluate_gps_guard(
+        order_type,
+        data.get("lat"),
+        data.get("lng"),
+        data.get("accuracy"),
+        settings,
+    )
+    return jsonify(
+        order_type=order_type,
+        required=result["required"],
+        configured=result["configured"],
+        verified=result["verified"],
+        allowed=result["allowed"],
+        distance_m=result["distance_m"],
+        distance_label=format_distance(result["distance_m"]),
+        max_distance_m=result["max_distance_m"],
+        max_distance_label=format_distance(result["max_distance_m"]),
+        accuracy_m=result["accuracy_m"],
+        reason=result["reason"],
+    )
+
+
 @app.post("/api/orders")
 def create_order():
     ip_key = f"order:{client_ip()}"
@@ -385,14 +444,53 @@ def create_order():
         return jsonify(error="The restaurant is temporarily paused for new online orders."), 503
 
     data = json_body()
-    tbl = get_active_table(data.get("table_number"))
-    if not tbl:
-        return jsonify(error="Please choose a valid, active table number."), 400
+    order_type = clean_text(data.get("order_type"), 16).lower() or "dine_in"
+    if order_type not in ORDER_TYPES:
+        return jsonify(error="Invalid order type. Choose dine_in or delivery."), 400
+    is_delivery = order_type == "delivery"
 
-    # Optional QR token verification if supplied
-    provided_token = clean_text(data.get("qr_token"), 64)
-    if provided_token and not secrets.compare_digest(provided_token.encode(), tbl["qr_token"].encode()):
-        return jsonify(error="This QR code is no longer valid. Please scan the latest table QR."), 400
+    tbl = None
+    table_no = 0
+    customer_phone = clean_text(data.get("customer_phone"), 30)
+    delivery_address = clean_text(data.get("delivery_address"), 280)
+    delivery_landmark = clean_text(data.get("delivery_landmark"), 120)
+    customer_name = clean_text(data.get("customer_name"), 60)
+
+    if is_delivery:
+        if settings.get("delivery_enabled", "1") != "1":
+            return jsonify(error="Home delivery is currently unavailable."), 503
+        if len(customer_name) < 2:
+            return jsonify(error="Please enter your name for delivery."), 400
+        if not PHONE_RE.match(customer_phone):
+            return jsonify(error="Please enter a valid phone number for delivery."), 400
+        if len(delivery_address) < 8:
+            return jsonify(error="Please enter a complete delivery address."), 400
+    else:
+        tbl = get_active_table(data.get("table_number"))
+        if not tbl:
+            return jsonify(error="Please choose a valid, active table number."), 400
+        table_no = tbl["table_number"]
+        # Optional QR token verification if supplied
+        provided_token = clean_text(data.get("qr_token"), 64)
+        if provided_token and not secrets.compare_digest(provided_token.encode(), tbl["qr_token"].encode()):
+            return jsonify(error="This QR code is no longer valid. Please scan the latest table QR."), 400
+
+    # Server-side GPS Guard enforcement
+    gps_res = evaluate_gps_guard(
+        order_type,
+        data.get("gps_lat") if "gps_lat" in data else data.get("lat"),
+        data.get("gps_lng") if "gps_lng" in data else data.get("lng"),
+        data.get("gps_accuracy") if "gps_accuracy" in data else data.get("accuracy"),
+        settings,
+    )
+    if not gps_res["allowed"]:
+        return jsonify(
+            error=gps_res["reason"],
+            gps_guard=True,
+            distance_m=gps_res["distance_m"],
+            max_distance_m=gps_res["max_distance_m"],
+            order_type=order_type,
+        ), gps_res["status_code"]
 
     raw_items = data.get("items")
     if not isinstance(raw_items, list) or not (0 < len(raw_items) <= 40):
@@ -430,32 +528,50 @@ def create_order():
         picked.append((row["id"], row["name"], info["qty"], row["price"], info["note"]))
 
     subtotal = sum(qty * price for _, _, qty, price, _ in picked)
-    totals = calc_totals(subtotal, settings)
+    if is_delivery:
+        min_order = max(0, to_int(settings.get("delivery_min_order"), 150) or 0)
+        if min_order > 0 and subtotal < min_order:
+            sym = settings.get("currency_symbol", "₹")
+            return jsonify(error=f"Minimum order value for delivery is {sym}{min_order}."), 400
+
+    totals = calc_totals(subtotal, settings, order_type=order_type)
 
     prefix = re.sub(r"[^A-Z0-9]", "", (settings.get("order_prefix") or "TP").upper())[:4] or "TP"
     code = f"{prefix}-{secrets.token_hex(4).upper()}"
     notes = clean_text(data.get("notes"), 240)
-    customer_name = clean_text(data.get("customer_name"), 60)
     ts = now_iso()
 
     conn = get_db()
     cur = conn.execute(
         """
         INSERT INTO orders(
-            code, table_no, customer_name, notes, status,
-            subtotal, tax_rate, tax_amount, service_charge, discount_amount, total,
+            code, table_no, order_type, customer_name, customer_phone,
+            delivery_address, delivery_landmark,
+            gps_lat, gps_lng, gps_accuracy, gps_distance_m, gps_verified,
+            notes, status,
+            subtotal, tax_rate, tax_amount, service_charge, discount_amount, delivery_fee, total,
             payment_status, created, updated_at
-        ) VALUES(?,?,?,?, 'New', ?,?,?,?, 0, ?, 'Unpaid', ?, ?)
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?, 'New', ?,?,?,?, 0, ?, ?, 'Unpaid', ?, ?)
         """,
         (
             code,
-            tbl["table_number"],
+            table_no,
+            order_type,
             customer_name,
+            customer_phone,
+            delivery_address,
+            delivery_landmark,
+            gps_res["lat"],
+            gps_res["lng"],
+            gps_res["accuracy_m"],
+            gps_res["distance_m"],
+            1 if gps_res["verified"] else 0,
             notes,
             totals["subtotal"],
             totals["tax_rate"],
             totals["tax_amount"],
             totals["service_charge"],
+            totals["delivery_fee"],
             totals["total"],
             ts,
             ts,
@@ -466,7 +582,7 @@ def create_order():
         "INSERT INTO order_items(order_id, menu_item_id, item_name, qty, price, item_notes) VALUES(?,?,?,?,?,?)",
         [(order_id, mid, name, qty, price, inote) for mid, name, qty, price, inote in picked],
     )
-    if tbl["status"] == "Available":
+    if tbl and tbl["status"] == "Available":
         conn.execute(
             "UPDATE restaurant_tables SET status = 'Occupied' WHERE id = ?",
             (tbl["id"],),
@@ -474,12 +590,22 @@ def create_order():
     conn.commit()
 
     public_limiter.record(ip_key, 300)
-    _send_whatsapp_order_notice(code, tbl["table_number"], totals["total"], settings.get("currency_symbol", "₹"))
+    _send_whatsapp_order_notice(
+        code,
+        table_no,
+        totals["total"],
+        settings.get("currency_symbol", "₹"),
+        order_type=order_type,
+        address=delivery_address,
+    )
 
     return jsonify(
         order_code=code,
-        table_no=tbl["table_number"],
+        order_type=order_type,
+        table_no=table_no,
         status="New",
+        gps_verified=gps_res["verified"],
+        gps_distance_m=gps_res["distance_m"],
         **totals,
         created=ts,
     ), 201
@@ -492,8 +618,11 @@ def track_order(code):
         return jsonify(error="Invalid order code format."), 400
     row = query_one(
         """
-        SELECT id, code, table_no, customer_name, notes, status,
-               subtotal, tax_rate, tax_amount, service_charge, total,
+        SELECT id, code, table_no, order_type, customer_name, customer_phone,
+               delivery_address, delivery_landmark,
+               gps_verified, gps_distance_m,
+               notes, status,
+               subtotal, tax_rate, tax_amount, service_charge, delivery_fee, total,
                payment_status, payment_method, rejection_reason,
                created, updated_at, accepted_at, completed_at
         FROM orders WHERE code = ?
@@ -925,6 +1054,11 @@ def orders_history():
         sql += " AND status = ?"
         params.append(status)
 
+    order_type = clean_text(request.args.get("order_type"), 16).lower()
+    if order_type in ORDER_TYPES:
+        sql += " AND order_type = ?"
+        params.append(order_type)
+
     table_no = to_int(request.args.get("table_no"))
     if table_no is not None and table_no >= 1:
         sql += " AND table_no = ?"
@@ -932,8 +1066,8 @@ def orders_history():
 
     q = clean_text(request.args.get("q"), 80)
     if q:
-        sql += " AND (upper(code) LIKE ? OR lower(customer_name) LIKE ? OR lower(notes) LIKE ?)"
-        params.extend([f"%{q.upper()}%", f"%{q.lower()}%", f"%{q.lower()}%"])
+        sql += " AND (upper(code) LIKE ? OR lower(customer_name) LIKE ? OR lower(customer_phone) LIKE ? OR lower(delivery_address) LIKE ? OR lower(notes) LIKE ?)"
+        params.extend([f"%{q.upper()}%", f"%{q.lower()}%", f"%{q.lower()}%", f"%{q.lower()}%", f"%{q.lower()}%"])
 
     date_from = clean_text(request.args.get("from"), 32)
     date_to = clean_text(request.args.get("to"), 32)
@@ -958,6 +1092,7 @@ def orders_history():
 @require_roles("admin", "manager")
 def export_orders_csv():
     status = clean_text(request.args.get("status"), 24)
+    order_type = clean_text(request.args.get("order_type"), 16).lower()
     date_from = clean_text(request.args.get("from"), 32)
     date_to = clean_text(request.args.get("to"), 32)
 
@@ -966,6 +1101,9 @@ def export_orders_csv():
     if status and status in ORDER_STATUSES:
         sql += " AND status = ?"
         params.append(status)
+    if order_type in ORDER_TYPES:
+        sql += " AND order_type = ?"
+        params.append(order_type)
     if date_from:
         sql += " AND created >= ?"
         params.append(date_from)
@@ -980,14 +1118,20 @@ def export_orders_csv():
     writer.writerow(
         [
             "Order Code",
+            "Order Type",
             "Table",
             "Customer",
+            "Phone",
+            "Delivery Address",
             "Status",
             "Items",
             "Subtotal",
             "Tax",
             "Service Charge",
+            "Delivery Fee",
             "Total",
+            "GPS Verified",
+            "GPS Distance (m)",
             "Payment Status",
             "Payment Method",
             "Notes",
@@ -1001,14 +1145,20 @@ def export_orders_csv():
         writer.writerow(
             [
                 csv_safe(o["code"]),
-                o["table_no"],
+                csv_safe(o.get("order_type") or "dine_in"),
+                "Delivery" if (o.get("order_type") == "delivery") else o["table_no"],
                 csv_safe(o["customer_name"]),
+                csv_safe(o.get("customer_phone", "")),
+                csv_safe(o.get("delivery_address", "")),
                 csv_safe(o["status"]),
                 csv_safe(item_str),
                 o["subtotal"],
                 o["tax_amount"],
                 o["service_charge"],
+                o.get("delivery_fee", 0),
                 o["total"],
+                "Yes" if o.get("gps_verified") else "No",
+                o.get("gps_distance_m") if o.get("gps_distance_m") is not None else "",
                 csv_safe(o["payment_status"]),
                 csv_safe(o["payment_method"]),
                 csv_safe(o["notes"]),
@@ -1041,8 +1191,14 @@ def update_order(order_id):
     role = g.staff["role"]
     if role == "waiter" and new_status in ("Preparing", "Ready"):
         return jsonify(error="Kitchen, manager, or admin role is required to mark orders preparing or ready."), 403
-    if role == "kitchen" and new_status in ("Served", "Paid"):
-        return jsonify(error="Waiter, manager, or admin role is required to serve or settle orders."), 403
+    if role == "kitchen" and new_status in ("Served", "Out for Delivery", "Delivered", "Paid"):
+        return jsonify(error="Waiter, manager, or admin role is required to serve, dispatch, or settle orders."), 403
+
+    order_type = order.get("order_type") or "dine_in"
+    if order_type == "delivery" and new_status == "Served":
+        return jsonify(error="Use 'Out for Delivery' or 'Delivered' for delivery orders."), 400
+    if order_type == "dine_in" and new_status in ("Out for Delivery", "Delivered"):
+        return jsonify(error="Delivery statuses apply only to delivery orders."), 400
 
     current_status = order["status"]
     if new_status != current_status:
@@ -1095,11 +1251,11 @@ def update_order(order_id):
         ),
     )
 
-    # Free table automatically if no other open orders remain on it
-    if new_status in ("Paid", "Rejected", "Cancelled"):
+    # Free table automatically if no other open orders remain on it (dine-in only)
+    if new_status in ("Paid", "Rejected", "Cancelled") and order_type == "dine_in" and order["table_no"] >= 1:
         placeholders = ",".join("?" for _ in OPEN_ORDER_STATUSES)
         remaining = query_one(
-            f"SELECT COUNT(*) AS cnt FROM orders WHERE table_no = ? AND status IN ({placeholders})",
+            f"SELECT COUNT(*) AS cnt FROM orders WHERE order_type = 'dine_in' AND table_no = ? AND status IN ({placeholders})",
             (order["table_no"], *OPEN_ORDER_STATUSES),
         )["cnt"]
         if remaining == 0:
@@ -1654,6 +1810,10 @@ def admin_summary():
         (*OPEN_ORDER_STATUSES, day_start),
     )
     open_calls = query_one("SELECT COUNT(*) AS cnt FROM calls WHERE status IN ('Open', 'Acknowledged')")["cnt"]
+    open_delivery = query_one(
+        f"SELECT COUNT(*) AS cnt FROM orders WHERE order_type = 'delivery' AND status IN ({placeholders})",
+        OPEN_ORDER_STATUSES,
+    )["cnt"]
     new_enquiries = query_one("SELECT COUNT(*) AS cnt FROM enquiries WHERE status = 'New'")["cnt"]
     sold_out = query_one("SELECT COUNT(*) AS cnt FROM menu_items WHERE available = 0")["cnt"]
     occupied_tables = query_one("SELECT COUNT(*) AS cnt FROM restaurant_tables WHERE status = 'Occupied' AND is_active = 1")["cnt"]
@@ -1664,6 +1824,7 @@ def admin_summary():
         **stats,
         avg_order=avg_order,
         open_calls=open_calls,
+        open_delivery=open_delivery,
         new_enquiries=new_enquiries,
         sold_out=sold_out,
         occupied_tables=occupied_tables,
@@ -1781,6 +1942,19 @@ def admin_analytics():
         (start_iso,),
     )
 
+    order_type_breakdown = query_all(
+        """
+        SELECT COALESCE(NULLIF(order_type, ''), 'dine_in') AS order_type,
+               COUNT(*) AS count,
+               COALESCE(SUM(CASE WHEN status = 'Paid' THEN total ELSE 0 END), 0) AS revenue
+        FROM orders
+        WHERE created >= ?
+        GROUP BY order_type
+        ORDER BY count DESC
+        """,
+        (start_iso,),
+    )
+
     return jsonify(
         days=days,
         overview=overview,
@@ -1789,6 +1963,7 @@ def admin_analytics():
         top_dishes=top_dishes,
         category_revenue=category_revenue,
         payment_breakdown=payment_breakdown,
+        order_type_breakdown=order_type_breakdown,
         peak_hours=peak_hours,
     )
 
@@ -1819,8 +1994,49 @@ def admin_update_settings():
         elif key == "service_charge_rate":
             v = max(0.0, min(25.0, to_float(raw_val, 0.0) or 0.0))
             val = f"{v:g}"
-        elif key in ("accepting_orders", "show_marketing_home", "require_admin_otp"):
+        elif key in (
+            "accepting_orders",
+            "show_marketing_home",
+            "require_admin_otp",
+            "delivery_enabled",
+            "gps_guard_enabled",
+            "gps_guard_require_dine_in",
+            "gps_guard_require_delivery",
+        ):
             val = "1" if str(raw_val).lower() in ("1", "true", "yes") else "0"
+        elif key in ("delivery_fee", "free_delivery_above", "delivery_min_order"):
+            v = max(0, min(100000, to_int(raw_val, 0) or 0))
+            val = str(v)
+        elif key == "delivery_eta_min":
+            v = max(10, min(180, to_int(raw_val, 35) or 35))
+            val = str(v)
+        elif key == "delivery_max_km":
+            v = max(0.5, min(50.0, to_float(raw_val, 5.0) or 5.0))
+            val = f"{v:g}"
+        elif key == "gps_radius_m":
+            v = max(25.0, min(2000.0, to_float(raw_val, 150.0) or 150.0))
+            val = f"{v:g}"
+        elif key == "gps_max_accuracy_m":
+            v = max(20.0, min(5000.0, to_float(raw_val, 200.0) or 200.0))
+            val = f"{v:g}"
+        elif key == "restaurant_lat":
+            s = clean_text(raw_val, 32)
+            if s:
+                fv = to_float(s)
+                if fv is None or not (-90.0 <= fv <= 90.0):
+                    return jsonify(error="Restaurant latitude must be between -90 and 90."), 400
+                val = f"{fv:.6f}"
+            else:
+                val = ""
+        elif key == "restaurant_lng":
+            s = clean_text(raw_val, 32)
+            if s:
+                fv = to_float(s)
+                if fv is None or not (-180.0 <= fv <= 180.0):
+                    return jsonify(error="Restaurant longitude must be between -180 and 180."), 400
+                val = f"{fv:.6f}"
+            else:
+                val = ""
         elif key == "order_prefix":
             val = re.sub(r"[^A-Z0-9]", "", str(raw_val).upper())[:4] or "TP"
         elif key == "currency_symbol":

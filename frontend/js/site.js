@@ -28,6 +28,11 @@ async function loadSiteData() {
     $$("[data-rest-tables]").forEach((el) => (el.textContent = String(rest.active_tables || 20)));
     $$("[data-rest-dishes]").forEach((el) => (el.textContent = String(rest.available_dishes || 0)));
 
+    const delBtn = $("#homeDeliveryBtn");
+    if (delBtn && rest.delivery_enabled === false) {
+      delBtn.hidden = true;
+    }
+
     renderPhonePreview(siteState.featured.slice(0, 3));
     renderFeaturedGrid(siteState.featured);
   } catch {

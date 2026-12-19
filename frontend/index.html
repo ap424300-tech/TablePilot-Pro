@@ -25,7 +25,7 @@
         <a href="/staff.html">Staff Portal</a>
       </nav>
       <div class="nav-actions">
-        <a class="btn btn-primary btn-desktop" href="/menu.html?table=7">Order now ↗</a>
+        <a class="btn btn-primary btn-desktop" href="/menu.html?mode=delivery">Order delivery ↗</a>
         <button class="menu-toggle" id="menuToggle" type="button" aria-label="Toggle navigation" aria-expanded="false">☰</button>
       </div>
     </div>
@@ -40,8 +40,9 @@
           <span data-rest-name>Kesari Cafe</span> runs seamlessly on TablePilot Pro — guests scan, browse a rich visual menu, customize dishes, and track live order progress from kitchen to table.
         </p>
         <div class="hero-ctas">
-          <a class="btn btn-primary" href="/menu.html?table=7">Explore live menu ↗</a>
-          <a class="btn btn-dark" href="/staff.html">Staff &amp; admin login</a>
+          <a class="btn btn-primary" href="/menu.html?mode=delivery">Order delivery ↗</a>
+          <a class="btn btn-dark" href="/menu.html?table=7">Dine-in QR menu</a>
+          <a class="btn" href="/staff.html">Staff portal</a>
         </div>
         <div class="hero-meta">
           <div><strong data-rest-dishes>24</strong>Active dishes</div>
@@ -83,7 +84,8 @@
     <div class="strip">
       <div class="wrap strip-inner">
         <span>QR Table Identification</span>
-        <span>Dietary &amp; Allergen Labels</span>
+        <span>Home Delivery Ordering</span>
+        <span>GPS Guard Geofencing</span>
         <span>Live Order Tracking</span>
         <span>Role-Based Staff Portal</span>
         <span>Sales Analytics &amp; Reports</span>
@@ -93,11 +95,12 @@
     <div class="wrap">
       <div class="quick-bar">
         <div class="quick-box">
-          <h3>Seated at a table?</h3>
-          <p>Enter your table number to launch the ordering menu right away.</p>
+          <h3>Seated at a table or ordering home?</h3>
+          <p>Enter your table number for dine-in, or jump straight into doorstep delivery.</p>
           <form class="inline-form" id="tableJumpForm">
             <input class="input" id="tableJumpInput" type="number" min="1" max="500" placeholder="Table number (e.g. 7)" required>
-            <button class="btn btn-primary" type="submit">Open menu</button>
+            <button class="btn btn-dark" type="submit">Dine-in</button>
+            <a class="btn btn-primary" id="homeDeliveryBtn" href="/menu.html?mode=delivery">Delivery ↗</a>
           </form>
         </div>
         <div class="quick-box">

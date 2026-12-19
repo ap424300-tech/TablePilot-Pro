@@ -69,25 +69,39 @@ SMS_API_KEY = os.environ.get("SMS_API_KEY", "").strip()
 ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_IMAGE_BYTES = 3 * 1024 * 1024  # 3 MB
 
+ORDER_TYPES = ("dine_in", "delivery")
+
 ORDER_STATUSES = (
     "New",
     "Accepted",
     "Preparing",
     "Ready",
     "Served",
+    "Out for Delivery",
+    "Delivered",
     "Paid",
     "Rejected",
     "Cancelled",
 )
-OPEN_ORDER_STATUSES = ("New", "Accepted", "Preparing", "Ready", "Served")
+OPEN_ORDER_STATUSES = (
+    "New",
+    "Accepted",
+    "Preparing",
+    "Ready",
+    "Served",
+    "Out for Delivery",
+    "Delivered",
+)
 TERMINAL_ORDER_STATUSES = ("Paid", "Rejected", "Cancelled")
 
 ALLOWED_STATUS_TRANSITIONS = {
     "New": {"Accepted", "Preparing", "Rejected", "Cancelled"},
     "Accepted": {"Preparing", "Ready", "Rejected", "Cancelled"},
     "Preparing": {"Ready", "Cancelled"},
-    "Ready": {"Served", "Paid", "Cancelled"},
+    "Ready": {"Served", "Out for Delivery", "Paid", "Cancelled"},
     "Served": {"Paid", "Cancelled"},
+    "Out for Delivery": {"Delivered", "Paid", "Cancelled"},
+    "Delivered": {"Paid", "Cancelled"},
     "Paid": set(),
     "Rejected": set(),
     "Cancelled": set(),
@@ -122,4 +136,19 @@ DEFAULT_SETTINGS = {
     "order_prefix": "TP",
     "announcement": "Freshly prepared to order — pay at the counter after your meal.",
     "show_marketing_home": "1",
+    # Delivery settings
+    "delivery_enabled": "1",
+    "delivery_fee": "40",
+    "free_delivery_above": "499",
+    "delivery_min_order": "150",
+    "delivery_eta_min": "35",
+    "delivery_max_km": "5",
+    # GPS Guard (geofencing) settings
+    "gps_guard_enabled": "0",
+    "gps_guard_require_dine_in": "1",
+    "gps_guard_require_delivery": "1",
+    "restaurant_lat": "",
+    "restaurant_lng": "",
+    "gps_radius_m": "150",
+    "gps_max_accuracy_m": "200",
 }

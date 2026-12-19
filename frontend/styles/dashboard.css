@@ -503,8 +503,68 @@
 .st-Reserved, .st-New, .st-Open { background: var(--info-soft); color: var(--info); }
 .st-Accepted { background: #e8e9fd; color: #3c3fb0; }
 .st-Served { background: #e4f4f1; color: #0f685a; }
+.st-Out { background: #e8e9fd; color: #3c3fb0; }
+.st-Delivered { background: var(--success-soft); color: var(--success); }
 .st-Cleaning, .st-Paid, .st-Closed { background: var(--surface-muted); color: var(--ink-soft); }
 .st-Disabled, .st-Rejected, .st-Cancelled, .st-inactive { background: var(--danger-soft); color: var(--danger); }
+
+.ticket-type-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.ticket-type-pill {
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.ticket-type-pill.delivery {
+  background: #e8e9fd;
+  color: #3c3fb0;
+}
+
+.ticket-type-pill.dine_in {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.ticket-gps-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.ticket-delivery-info {
+  font-size: 12px;
+  color: var(--ink-soft);
+  background: #f5f7ff;
+  border: 1px solid #dbe2fc;
+  border-radius: 8px;
+  padding: 6px 8px;
+  margin: 6px 0 8px;
+  display: grid;
+  gap: 2px;
+}
+
+.ticket-delivery-info a {
+  color: var(--info);
+  font-weight: 700;
+}
+
+.settings-divider {
+  border-top: 1px solid var(--line);
+  margin: 20px 0 18px;
+}
 
 /* Tables Floor Grid */
 .floor-grid {

@@ -22,6 +22,10 @@
         </div>
       </div>
       <div class="menu-head-actions">
+        <div class="mode-switch" id="headerModeSwitch" role="group" aria-label="Order type" hidden>
+          <button type="button" class="mode-btn active" data-mode="dine_in">Dine-in</button>
+          <button type="button" class="mode-btn" data-mode="delivery">Delivery</button>
+        </div>
         <button type="button" class="btn" id="trackBtn">Track order</button>
         <button type="button" class="btn btn-accent" id="serviceReqBtn">Request help</button>
       </div>
@@ -30,9 +34,16 @@
 
   <div class="announcement-bar" id="announcementBar" hidden></div>
 
-  <!-- Table picker gate when no ?table= is present -->
+  <!-- Table picker gate when no ?table= or ?mode=delivery is present -->
   <section class="table-gate" id="tableGate" hidden>
     <div class="table-gate-card">
+      <div class="gate-delivery-cta" id="gateDeliveryCta" hidden>
+        <div>
+          <strong>Ordering from home or office?</strong>
+          <span id="gateDeliveryMeta">Fast doorstep delivery directly from our kitchen.</span>
+        </div>
+        <a class="btn btn-primary" href="/menu.html?mode=delivery">Order Delivery →</a>
+      </div>
       <small class="eyebrow" style="color:var(--brand);font-weight:800;letter-spacing:0.12em">QR TABLE CHECK-IN</small>
       <h2>Which table are you seated at?</h2>
       <p style="margin:0;color:var(--ink-soft)">Select your table below or scan the QR standee on your table.</p>
@@ -45,6 +56,7 @@
   </section>
 
   <main class="menu-main" id="menuApp" hidden>
+    <section class="gps-banner" id="gpsBanner" hidden aria-live="polite"></section>
     <section class="orders-strip" id="ordersStrip" aria-label="Live order status"></section>
 
     <section class="controls-panel" aria-label="Search and filter menu">
@@ -85,18 +97,38 @@
             <button type="button" class="btn btn-ghost btn-sm" id="closeCartBtn" aria-label="Close cart" style="display:none">✕</button>
           </div>
         </div>
+        <div class="cart-mode-tabs" id="cartModeTabs" role="tablist" aria-label="Fulfillment option" hidden>
+          <button type="button" class="cart-mode-tab active" data-mode="dine_in">Dine-in</button>
+          <button type="button" class="cart-mode-tab" data-mode="delivery">Delivery</button>
+        </div>
         <div class="cart-items" id="cartLines"></div>
         <div class="field" style="margin-top:8px">
-          <label for="customerName">Your name (optional)</label>
+          <label for="customerName" id="customerNameLabel">Your name (optional)</label>
           <input class="input" id="customerName" maxlength="60" placeholder="e.g. Rohan">
         </div>
+        <div id="deliveryFields" hidden>
+          <div class="field">
+            <label for="customerPhone">Phone number *</label>
+            <input class="input" id="customerPhone" type="tel" maxlength="20" placeholder="+91 9876543210">
+          </div>
+          <div class="field">
+            <label for="deliveryAddress">Delivery address *</label>
+            <textarea class="textarea" id="deliveryAddress" maxlength="280" style="min-height:64px" placeholder="Flat/House no., street, area, pincode…"></textarea>
+          </div>
+          <div class="field">
+            <label for="deliveryLandmark">Landmark (optional)</label>
+            <input class="input" id="deliveryLandmark" maxlength="120" placeholder="Near Metro station / opposite park">
+          </div>
+        </div>
+        <div id="gpsCartBox" class="gps-cart-box" hidden></div>
         <div class="field">
           <label for="orderNotes">Special instructions</label>
           <textarea class="textarea" id="orderNotes" maxlength="240" style="min-height:60px" placeholder="Less spicy, serve starters first, allergies…"></textarea>
         </div>
+        <div id="deliveryNudge" class="delivery-nudge" hidden></div>
         <div class="bill-breakdown" id="cartBill"></div>
         <button type="button" class="btn btn-primary btn-block" id="placeOrderBtn" disabled>Place order</button>
-        <small class="cart-disclaimer">Pay at the counter after your meal.</small>
+        <small class="cart-disclaimer" id="cartDisclaimer">Pay at the counter after your meal.</small>
       </aside>
     </div>
   </main>

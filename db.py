@@ -206,7 +206,17 @@ def init_db():
                 tax_amount INTEGER NOT NULL DEFAULT 0,
                 service_charge INTEGER NOT NULL DEFAULT 0,
                 discount_amount INTEGER NOT NULL DEFAULT 0,
+                delivery_fee INTEGER NOT NULL DEFAULT 0,
                 total INTEGER NOT NULL DEFAULT 0,
+                order_type TEXT NOT NULL DEFAULT 'dine_in',
+                customer_phone TEXT NOT NULL DEFAULT '',
+                delivery_address TEXT NOT NULL DEFAULT '',
+                delivery_landmark TEXT NOT NULL DEFAULT '',
+                gps_lat REAL,
+                gps_lng REAL,
+                gps_accuracy REAL,
+                gps_distance_m REAL,
+                gps_verified INTEGER NOT NULL DEFAULT 0,
                 payment_status TEXT NOT NULL DEFAULT 'Unpaid',
                 payment_method TEXT NOT NULL DEFAULT '',
                 rejection_reason TEXT NOT NULL DEFAULT '',
@@ -323,6 +333,16 @@ def init_db():
         _add_column_if_missing(conn, "orders", "tax_amount", "INTEGER NOT NULL DEFAULT 0")
         _add_column_if_missing(conn, "orders", "service_charge", "INTEGER NOT NULL DEFAULT 0")
         _add_column_if_missing(conn, "orders", "discount_amount", "INTEGER NOT NULL DEFAULT 0")
+        _add_column_if_missing(conn, "orders", "delivery_fee", "INTEGER NOT NULL DEFAULT 0")
+        _add_column_if_missing(conn, "orders", "order_type", "TEXT NOT NULL DEFAULT 'dine_in'")
+        _add_column_if_missing(conn, "orders", "customer_phone", "TEXT NOT NULL DEFAULT ''")
+        _add_column_if_missing(conn, "orders", "delivery_address", "TEXT NOT NULL DEFAULT ''")
+        _add_column_if_missing(conn, "orders", "delivery_landmark", "TEXT NOT NULL DEFAULT ''")
+        _add_column_if_missing(conn, "orders", "gps_lat", "REAL")
+        _add_column_if_missing(conn, "orders", "gps_lng", "REAL")
+        _add_column_if_missing(conn, "orders", "gps_accuracy", "REAL")
+        _add_column_if_missing(conn, "orders", "gps_distance_m", "REAL")
+        _add_column_if_missing(conn, "orders", "gps_verified", "INTEGER NOT NULL DEFAULT 0")
         _add_column_if_missing(conn, "orders", "payment_status", "TEXT NOT NULL DEFAULT 'Unpaid'")
         _add_column_if_missing(conn, "orders", "payment_method", "TEXT NOT NULL DEFAULT ''")
         _add_column_if_missing(conn, "orders", "rejection_reason", "TEXT NOT NULL DEFAULT ''")
@@ -375,6 +395,7 @@ def init_db():
         conn.executescript(
             """
             CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+            CREATE INDEX IF NOT EXISTS idx_orders_type ON orders(order_type);
             CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created);
             CREATE INDEX IF NOT EXISTS idx_orders_table_no ON orders(table_no);
             CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);

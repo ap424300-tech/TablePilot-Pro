@@ -9,6 +9,8 @@ TablePilot Pro is a full-stack restaurant QR ordering, kitchen operations, and a
 ### 1. Customer Experience
 - **Modern public website** (`/`) with responsive mobile navigation, live restaurant info from the database, featured dish showcase with food photography, quick table-number jump, order-code tracker, ten-step rollout, pricing overview, interactive FAQ accordion, and validated callback enquiry form.
 - **QR-based table identification** (`/menu.html?table=7` or signed `/menu.html?table=7&t=<token>`), plus a dynamic table picker grid showing active zones and seating capacity when scanned without a table parameter.
+- **Home Delivery option** (`/menu.html?mode=delivery`) with live delivery fee / free-delivery threshold calculation, minimum order enforcement, delivery address & landmark capture, phone validation, delivery timeline (`New` → `Accepted` → `Preparing` → `Ready` → `Out for Delivery` → `Delivered`), and staff map pin links.
+- **GPS Guard (geofencing)** using Haversine distance checks on both client and server (`POST /api/gps/check` and enforced in `POST /api/orders`) to block fake remote dine-in QR orders outside the restaurant radius and reject out-of-range delivery pins, with GPS accuracy validation and one-click restaurant coordinate capture in Settings.
 - **Digital menu** with real food photos (local optimized JPEGs), categories, search (dishes, descriptions, ingredients, allergens), sort options, and dietary filters (**Veg**, **Vegan**, **Gluten-free**, **Spicy**, **Popular**, **Available only**).
 - **Rich dish details** with veg/non-veg indicator, spice level, allergen notes, prep time, and calories.
 - **Cart & ordering** with quantity controls, per-item cooking notes, overall special instructions, optional customer name, live GST & service charge calculation, and a mobile floating cart bar / slide-up drawer.
@@ -43,6 +45,7 @@ TablePilot_Pro_Upgraded/
 ├── config.py             # Environment loading (.env parser) and constants
 ├── db.py                 # SQLite WAL schema, indexes, idempotent migrations, seed data
 ├── auth.py               # scrypt hashing, session tokens, RBAC, rate limiter, audit logs
+├── geo_util.py           # Haversine distance calculation & GPS Guard evaluator
 ├── qr_util.py            # Pure-Python ISO/IEC 18004 SVG QR code generator
 ├── requirements.txt      # Flask, waitress, Pillow
 ├── .env.example          # Environment configuration template
@@ -149,7 +152,8 @@ Copy `.env.example` to `.env` for local configuration:
 - `GET /api/tables/public`
 - `GET /api/categories`
 - `GET /api/menu` (`?category=`, `?q=`, `?diet=veg|vegan|gf|spicy`, `?available_only=1`, `?featured=1`)
-- `POST /api/orders`
+- `POST /api/gps/check` (validate guest GPS coordinates against restaurant dine-in geofence or delivery radius)
+- `POST /api/orders` (supports `order_type`: `dine_in` or `delivery`, with server-side GPS Guard enforcement)
 - `GET /api/track/<code>`
 - `POST /api/calls`
 - `POST /api/enquiries`

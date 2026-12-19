@@ -1,10 +1,12 @@
-/* Customer QR Menu & Order Tracking App */
+/* Customer QR Menu, Delivery & Order Tracking App */
 const params = new URLSearchParams(location.search);
 const rawTable = Number(params.get("table"));
+const rawMode = (params.get("mode") || "").trim().toLowerCase();
 const qrToken = (params.get("t") || "").trim();
 const initialTrack = (params.get("track") || "").trim().toUpperCase();
 
 const state = {
+  orderType: rawMode === "delivery" ? "delivery" : "dine_in",
   table: Number.isInteger(rawTable) && rawTable >= 1 ? rawTable : null,
   tableInfo: null,
   restaurant: {
@@ -14,6 +16,33 @@ const state = {
     service_charge_rate: 0,
     accepting_orders: true,
     announcement: "",
+    delivery_enabled: true,
+    delivery_fee: 40,
+    free_delivery_above: 499,
+    delivery_min_order: 150,
+    delivery_eta_min: 35,
+    delivery_max_km: 5,
+    gps_guard_enabled: false,
+    gps_guard_configured: false,
+    gps_guard_require_dine_in: true,
+    gps_guard_require_delivery: true,
+    gps_radius_m: 150,
+    gps_max_accuracy_m: 200,
+    restaurant_lat: null,
+    restaurant_lng: null,
+  },
+  gps: {
+    status: "idle", // idle | checking | ok | blocked | error | unsupported
+    lat: null,
+    lng: null,
+    accuracy: null,
+    distance_m: null,
+    distance_label: "",
+    max_distance_label: "",
+    required: false,
+    verified: false,
+    allowed: true,
+    message: "",
   },
   categories: [],
   menu: [],
@@ -27,14 +56,52 @@ const state = {
   pollTimer: null,
 };
 
-const STORAGE_ORDERS_KEY = () => `tp-orders-${state.table || "guest"}`;
-const STORAGE_CART_KEY = () => `tp-cart-${state.table || "guest"}`;
+const STORAGE_ORDERS_KEY = () => `tp-orders-${state.orderType === "delivery" ? "delivery" : state.table || "guest"}`;
+const STORAGE_CART_KEY = () => `tp-cart-shared`;
+const STORAGE_DELIVERY_KEY = "tp-delivery-profile";
 
-const TIMELINE_STEPS = ["New", "Accepted", "Preparing", "Ready", "Served"];
+const DINE_IN_STEPS = ["New", "Accepted", "Preparing", "Ready", "Served"];
+const DELIVERY_STEPS = ["New", "Accepted", "Preparing", "Ready", "Out for Delivery", "Delivered"];
+
+function isGpsRequiredNow() {
+  const r = state.restaurant;
+  if (!r.gps_guard_enabled || !r.gps_guard_configured) return false;
+  return state.orderType === "delivery" ? Boolean(r.gps_guard_require_delivery) : Boolean(r.gps_guard_require_dine_in);
+}
+
+function loadDeliveryProfile() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_DELIVERY_KEY) || "null");
+    if (!saved) return;
+    if (saved.name && $("#customerName")) $("#customerName").value = saved.name;
+    if (saved.phone && $("#customerPhone")) $("#customerPhone").value = saved.phone;
+    if (saved.address && $("#deliveryAddress")) $("#deliveryAddress").value = saved.address;
+    if (saved.landmark && $("#deliveryLandmark")) $("#deliveryLandmark").value = saved.landmark;
+  } catch {}
+}
+
+function saveDeliveryProfile() {
+  try {
+    localStorage.setItem(
+      STORAGE_DELIVERY_KEY,
+      JSON.stringify({
+        name: $("#customerName")?.value.trim() || "",
+        phone: $("#customerPhone")?.value.trim() || "",
+        address: $("#deliveryAddress")?.value.trim() || "",
+        landmark: $("#deliveryLandmark")?.value.trim() || "",
+      })
+    );
+  } catch {}
+}
 
 function loadLocalState() {
   try {
-    state.trackedCodes = JSON.parse(localStorage.getItem(STORAGE_ORDERS_KEY())) || [];
+    const merged = new Set([
+      ...(JSON.parse(localStorage.getItem("tp-orders-delivery")) || []),
+      ...(state.table ? JSON.parse(localStorage.getItem(`tp-orders-${state.table}`)) || [] : []),
+      ...(JSON.parse(localStorage.getItem(STORAGE_ORDERS_KEY())) || []),
+    ]);
+    state.trackedCodes = [...merged];
   } catch {
     state.trackedCodes = [];
   }
@@ -42,7 +109,12 @@ function loadLocalState() {
     state.trackedCodes.unshift(initialTrack);
   }
   try {
-    state.cart = JSON.parse(localStorage.getItem(STORAGE_CART_KEY())) || {};
+    const shared = JSON.parse(localStorage.getItem(STORAGE_CART_KEY()));
+    if (shared && typeof shared === "object") {
+      state.cart = shared;
+    } else if (state.table) {
+      state.cart = JSON.parse(localStorage.getItem(`tp-cart-${state.table}`)) || {};
+    }
   } catch {
     state.cart = {};
   }
@@ -67,8 +139,19 @@ async function init() {
     state.restaurant = { ...state.restaurant, ...rest };
     setCurrencySymbol(rest.currency_symbol);
     applyRestaurantBranding();
-  } catch (err) {
+  } catch {
     toast("Could not load restaurant details.", "error");
+  }
+
+  if (state.orderType === "delivery" && !state.restaurant.delivery_enabled) {
+    toast("Home delivery is currently paused. Please select a table for dine-in.", "warning");
+    state.orderType = "dine_in";
+  }
+
+  // Delivery mode skips the table picker gate
+  if (state.orderType === "delivery") {
+    enterMenuApp();
+    return;
   }
 
   if (!state.table) {
@@ -86,20 +169,237 @@ async function init() {
       return;
     }
     state.tableInfo = found;
-    $("#tableBadge").textContent = `${found.label || "Table " + found.table_number}${found.zone ? " · " + found.zone : ""}`;
-    $("#tableBadge").hidden = false;
-  } catch {
-    $("#tableBadge").textContent = `Table ${state.table}`;
-    $("#tableBadge").hidden = false;
-  }
+  } catch {}
 
+  enterMenuApp();
+}
+
+let _controlsBound = false;
+async function enterMenuApp() {
   $("#menuApp").hidden = false;
   $("#tableGate").hidden = true;
-  bindControls();
+  loadDeliveryProfile();
+  applyOrderTypeUI();
+  if (!_controlsBound) {
+    bindControls();
+    _controlsBound = true;
+  }
   await refreshAll();
-  state.pollTimer = setInterval(() => {
-    refreshTrackedOrders().catch(() => {});
-  }, 6000);
+  if (isGpsRequiredNow()) {
+    verifyGpsLocation({ silent: true });
+  } else {
+    renderGpsUI();
+  }
+  if (!state.pollTimer) {
+    state.pollTimer = setInterval(() => {
+      refreshTrackedOrders().catch(() => {});
+    }, 6000);
+  }
+}
+
+function applyOrderTypeUI() {
+  const isDelivery = state.orderType === "delivery";
+  const delEnabled = Boolean(state.restaurant.delivery_enabled);
+
+  // Header & cart mode switches
+  $("#headerModeSwitch").hidden = !delEnabled;
+  $("#cartModeTabs").hidden = !delEnabled;
+  $$("[data-mode]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mode === state.orderType);
+  });
+
+  // Badge in header
+  const badge = $("#tableBadge");
+  if (isDelivery) {
+    badge.textContent = `🛵 Delivery · ~${state.restaurant.delivery_eta_min || 35} min`;
+    badge.hidden = false;
+  } else if (state.tableInfo) {
+    badge.textContent = `${state.tableInfo.label || "Table " + state.tableInfo.table_number}${state.tableInfo.zone ? " · " + state.tableInfo.zone : ""}`;
+    badge.hidden = false;
+  } else if (state.table) {
+    badge.textContent = `Table ${state.table}`;
+    badge.hidden = false;
+  } else {
+    badge.hidden = true;
+  }
+
+  // Service request button only applies to dine-in
+  $("#serviceReqBtn").hidden = isDelivery || !state.table;
+
+  // Delivery checkout fields
+  $("#deliveryFields").hidden = !isDelivery;
+  $("#customerNameLabel").textContent = isDelivery ? "Your name *" : "Your name (optional)";
+  $("#cartDisclaimer").textContent = isDelivery
+    ? `Pay on delivery (Cash / UPI / Card) · Est. ${state.restaurant.delivery_eta_min || 35} min.`
+    : "Pay at the counter after your meal.";
+
+  renderGpsUI();
+  renderCart();
+}
+
+async function switchOrderMode(nextMode) {
+  if (nextMode === state.orderType) return;
+  if (nextMode === "delivery" && !state.restaurant.delivery_enabled) {
+    toast("Home delivery is currently paused.", "warning");
+    return;
+  }
+  if (nextMode === "dine_in" && !state.table) {
+    state.orderType = "dine_in";
+    await renderTableGate();
+    return;
+  }
+  state.orderType = nextMode;
+  applyOrderTypeUI();
+  if (state.gps.lat !== null && state.gps.lng !== null) {
+    await checkGpsWithServer(state.gps.lat, state.gps.lng, state.gps.accuracy);
+  } else if (isGpsRequiredNow()) {
+    verifyGpsLocation({ silent: true });
+  } else {
+    renderGpsUI();
+  }
+}
+
+async function checkGpsWithServer(lat, lng, accuracy) {
+  try {
+    const res = await api("/api/gps/check", "POST", {
+      order_type: state.orderType,
+      lat,
+      lng,
+      accuracy,
+    });
+    state.gps = {
+      status: res.allowed ? "ok" : "blocked",
+      lat,
+      lng,
+      accuracy,
+      distance_m: res.distance_m,
+      distance_label: res.distance_label || "",
+      max_distance_label: res.max_distance_label || "",
+      required: res.required,
+      verified: res.verified,
+      allowed: res.allowed,
+      message: res.reason,
+    };
+  } catch (err) {
+    state.gps = {
+      ...state.gps,
+      status: "error",
+      allowed: !isGpsRequiredNow(),
+      message: err.message || "Could not verify GPS location.",
+    };
+  }
+  renderGpsUI();
+  renderCart();
+}
+
+function verifyGpsLocation({ silent = false } = {}) {
+  if (!("geolocation" in navigator)) {
+    state.gps = {
+      ...state.gps,
+      status: "unsupported",
+      allowed: !isGpsRequiredNow(),
+      message: "Your browser does not support GPS location.",
+    };
+    renderGpsUI();
+    renderCart();
+    return;
+  }
+  state.gps.status = "checking";
+  state.gps.message = "Checking your GPS location…";
+  renderGpsUI();
+  renderCart();
+
+  navigator.geolocation.getCurrentPosition(
+    async (pos) => {
+      const { latitude, longitude, accuracy } = pos.coords;
+      await checkGpsWithServer(latitude, longitude, accuracy);
+      if (!silent) {
+        if (state.gps.allowed && state.gps.verified) toast("GPS location verified!", "success");
+        else if (!state.gps.allowed) toast(state.gps.message, "error", 5000);
+      }
+    },
+    (err) => {
+      let msg = "Location permission was denied. Enable GPS in your browser settings to continue.";
+      if (err.code === 2) msg = "GPS signal unavailable. Please move near a window and retry.";
+      else if (err.code === 3) msg = "Location request timed out. Tap retry to try again.";
+      state.gps = {
+        ...state.gps,
+        status: "error",
+        allowed: !isGpsRequiredNow(),
+        message: msg,
+      };
+      renderGpsUI();
+      renderCart();
+      if (!silent) toast(msg, "warning", 4500);
+    },
+    { enableHighAccuracy: true, timeout: 12000, maximumAge: 15000 }
+  );
+}
+
+function renderGpsUI() {
+  const banner = $("#gpsBanner");
+  const cartBox = $("#gpsCartBox");
+  const r = state.restaurant;
+  const required = isGpsRequiredNow();
+  const isDelivery = state.orderType === "delivery";
+  const showForDelivery = isDelivery && r.gps_guard_configured;
+
+  if (!required && !showForDelivery) {
+    banner.hidden = true;
+    cartBox.hidden = true;
+    return;
+  }
+
+  let cls = "warn";
+  let text = "";
+  let actionHtml = `<button type="button" class="btn btn-sm btn-dark" data-gps-verify>${state.gps.lat ? "Re-check GPS" : "Verify GPS"}</button>`;
+
+  if (state.gps.status === "checking") {
+    cls = "warn";
+    text = "📍 Checking your GPS location against our zone…";
+    actionHtml = "";
+  } else if (state.gps.status === "ok" && state.gps.verified) {
+    cls = "ok";
+    text = isDelivery
+      ? `✓ Delivery available · ${esc(state.gps.distance_label)} away (max ${esc(state.gps.max_distance_label || r.delivery_max_km + " km")})`
+      : `✓ GPS Guard verified · ${esc(state.gps.distance_label)} from ${esc(r.restaurant_name)}`;
+  } else if (state.gps.status === "blocked") {
+    cls = "err";
+    text = `✕ ${esc(state.gps.message)}`;
+    if (!isDelivery && r.delivery_enabled) {
+      actionHtml = `<div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn btn-sm" data-gps-verify>Retry GPS</button><button type="button" class="btn btn-sm btn-primary" data-mode="delivery">Switch to Delivery</button></div>`;
+    }
+  } else if (state.gps.status === "error" || state.gps.status === "unsupported") {
+    cls = required ? "err" : "warn";
+    text = `⚠ ${esc(state.gps.message)}`;
+  } else {
+    cls = required ? "warn" : "";
+    text = isDelivery
+      ? `📍 Share your GPS pin to check delivery range (max ${r.delivery_max_km} km)${required ? " — required" : " — optional"}.`
+      : `🛡 GPS Guard is active: verify you are within ${Math.round(r.gps_radius_m)} m of ${esc(r.restaurant_name)} to place a dine-in order.`;
+  }
+
+  banner.className = `gps-banner ${cls}`;
+  banner.innerHTML = `<span>${text}</span>${actionHtml}`;
+  banner.hidden = false;
+
+  cartBox.className = `gps-cart-box ${cls === "ok" ? "ok" : cls === "err" ? "err" : ""}`;
+  cartBox.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+      <strong>${isDelivery ? "📍 Delivery GPS pin" : "🛡 GPS Guard"}</strong>
+      <button type="button" class="btn btn-sm ${state.gps.verified ? "" : "btn-dark"}" data-gps-verify>${state.gps.lat ? "Refresh pin" : isDelivery ? "Share my location" : "Verify location"}</button>
+    </div>
+    <span>${
+      state.gps.status === "ok" && state.gps.verified
+        ? `Verified · ${esc(state.gps.distance_label)} away${state.gps.accuracy ? ` (±${Math.round(state.gps.accuracy)} m)` : ""}`
+        : state.gps.message
+          ? esc(state.gps.message)
+          : required
+            ? "Location check required before placing order."
+            : "Optional — helps our rider find your doorstep faster."
+    }</span>
+  `;
+  cartBox.hidden = false;
 }
 
 function applyRestaurantBranding() {
@@ -124,6 +424,15 @@ function applyRestaurantBranding() {
 async function renderTableGate(preloadedTables = null) {
   $("#menuApp").hidden = true;
   $("#tableGate").hidden = false;
+  const delCta = $("#gateDeliveryCta");
+  if (delCta) {
+    delCta.hidden = !state.restaurant.delivery_enabled;
+    const min = Number(state.restaurant.delivery_min_order || 0);
+    const eta = Number(state.restaurant.delivery_eta_min || 35);
+    const fee = Number(state.restaurant.delivery_fee || 0);
+    const freeAbove = Number(state.restaurant.free_delivery_above || 0);
+    $("#gateDeliveryMeta").textContent = `Est. ${eta} min · ${fee ? money(fee) + " fee" : "Free delivery"}${freeAbove > 0 ? ` (free over ${money(freeAbove)})` : ""}${min > 0 ? ` · Min ${money(min)}` : ""}`;
+  }
   let tables = preloadedTables;
   if (!tables) {
     try {
@@ -285,11 +594,30 @@ function renderMenu() {
 }
 
 function calcBill(subtotal) {
+  const isDelivery = state.orderType === "delivery";
   const gstRate = Number(state.restaurant.gst_rate || 0);
-  const scRate = Number(state.restaurant.service_charge_rate || 0);
+  const scRate = isDelivery ? 0 : Number(state.restaurant.service_charge_rate || 0);
   const tax = Math.round((subtotal * gstRate) / 100);
   const service = Math.round((subtotal * scRate) / 100);
-  return { subtotal, gstRate, tax, scRate, service, total: subtotal + tax + service };
+  let deliveryFee = 0;
+  const baseFee = Number(state.restaurant.delivery_fee || 0);
+  const freeAbove = Number(state.restaurant.free_delivery_above || 0);
+  const minOrder = Number(state.restaurant.delivery_min_order || 0);
+  if (isDelivery && subtotal > 0) {
+    deliveryFee = freeAbove > 0 && subtotal >= freeAbove ? 0 : baseFee;
+  }
+  return {
+    subtotal,
+    gstRate,
+    tax,
+    scRate,
+    service,
+    deliveryFee,
+    baseFee,
+    freeAbove,
+    minOrder,
+    total: subtotal + tax + service + deliveryFee,
+  };
 }
 
 function renderCart() {
@@ -331,17 +659,54 @@ function renderCart() {
       .join("");
   }
 
+  const isDelivery = state.orderType === "delivery";
   const bill = calcBill(subtotal);
+  const nudgeEl = $("#deliveryNudge");
+  if (isDelivery && lines.length) {
+    if (bill.minOrder > 0 && bill.subtotal < bill.minOrder) {
+      nudgeEl.className = "delivery-nudge min";
+      nudgeEl.textContent = `Add ${money(bill.minOrder - bill.subtotal)} more to meet the ${money(bill.minOrder)} delivery minimum.`;
+      nudgeEl.hidden = false;
+    } else if (bill.freeAbove > 0 && bill.deliveryFee > 0) {
+      nudgeEl.className = "delivery-nudge";
+      nudgeEl.textContent = `Add ${money(bill.freeAbove - bill.subtotal)} more for FREE delivery!`;
+      nudgeEl.hidden = false;
+    } else if (bill.freeAbove > 0 && bill.subtotal >= bill.freeAbove) {
+      nudgeEl.className = "delivery-nudge";
+      nudgeEl.textContent = "🎉 Free delivery unlocked on this order!";
+      nudgeEl.hidden = false;
+    } else {
+      nudgeEl.hidden = true;
+    }
+  } else if (nudgeEl) {
+    nudgeEl.hidden = true;
+  }
+
   $("#cartBill").innerHTML = `
     <div class="bill-row"><span>Subtotal</span><span>${money(bill.subtotal)}</span></div>
     ${bill.gstRate > 0 ? `<div class="bill-row"><span>GST (${bill.gstRate}%)</span><span>${money(bill.tax)}</span></div>` : ""}
     ${bill.scRate > 0 ? `<div class="bill-row"><span>Service charge (${bill.scRate}%)</span><span>${money(bill.service)}</span></div>` : ""}
+    ${
+      isDelivery
+        ? `<div class="bill-row"><span>Delivery fee</span><span>${bill.deliveryFee === 0 && bill.subtotal > 0 ? `<strong style="color:var(--success)">FREE</strong>` : money(bill.deliveryFee)}</span></div>`
+        : ""
+    }
     <div class="bill-row bill-total"><span>Total</span><span>${money(bill.total)}</span></div>
   `;
 
   const placeBtn = $("#placeOrderBtn");
-  placeBtn.disabled = !lines.length || !state.restaurant.accepting_orders;
-  placeBtn.textContent = state.restaurant.accepting_orders ? `Place order · ${money(bill.total)}` : "Ordering paused";
+  const blockedByMin = isDelivery && bill.minOrder > 0 && bill.subtotal < bill.minOrder;
+  const blockedByGps = isGpsRequiredNow() && !state.gps.verified;
+  placeBtn.disabled = !lines.length || !state.restaurant.accepting_orders || blockedByMin || (isDelivery && !state.restaurant.delivery_enabled);
+  if (!state.restaurant.accepting_orders) {
+    placeBtn.textContent = "Ordering paused";
+  } else if (blockedByMin) {
+    placeBtn.textContent = `Min order ${money(bill.minOrder)}`;
+  } else if (blockedByGps) {
+    placeBtn.textContent = `Verify GPS & Order · ${money(bill.total)}`;
+  } else {
+    placeBtn.textContent = isDelivery ? `Place delivery order · ${money(bill.total)}` : `Place order · ${money(bill.total)}`;
+  }
 
   const mobBar = $("#mobileCartBar");
   if (itemCount > 0) {
@@ -369,25 +734,31 @@ async function refreshTrackedOrders() {
   }
   wrap.innerHTML = valid
     .map((o) => {
+      const isDel = o.order_type === "delivery";
+      const steps = isDel ? DELIVERY_STEPS : DINE_IN_STEPS;
       const isCancelled = o.status === "Rejected" || o.status === "Cancelled";
-      const stepIdx = o.status === "Paid" ? 4 : TIMELINE_STEPS.indexOf(o.status);
+      const stepIdx = o.status === "Paid" ? steps.length - 1 : steps.indexOf(o.status);
+      const stCls = String(o.status || "").split(" ")[0];
       return `
       <div class="track-card">
         <div class="track-head">
           <div>
-            <span class="track-code">${esc(o.code)}</span>
-            <span style="font-size:12.5px;color:var(--ink-muted);margin-left:8px">Table ${o.table_no} · ${money(o.total)} · ${formatTimeAgo(o.created)}</span>
+            <span class="type-badge ${isDel ? "delivery" : "dine_in"}">${isDel ? "🛵 Delivery" : "🍽 Dine-in"}</span>
+            <span class="track-code" style="margin-left:6px">${esc(o.code)}</span>
+            <span style="font-size:12.5px;color:var(--ink-muted);margin-left:8px">${isDel ? "Home delivery" : "Table " + o.table_no} · ${money(o.total)} · ${formatTimeAgo(o.created)}</span>
+            ${o.gps_verified ? `<span class="badge badge-veg" style="margin-left:6px">GPS ✓</span>` : ""}
           </div>
           <div style="display:flex;align-items:center;gap:8px">
-            <span class="status-badge status-${esc(o.status)}">${esc(o.status)}</span>
+            <span class="status-badge status-${esc(stCls)}">${esc(o.status)}</span>
             <button type="button" class="btn btn-ghost btn-sm" data-dismiss-track="${esc(o.code)}" title="Hide from view">✕</button>
           </div>
         </div>
+        ${isDel && o.delivery_address ? `<div style="font-size:12.5px;color:var(--ink-soft);margin-top:4px">📍 ${esc(o.delivery_address)}${o.delivery_landmark ? " (" + esc(o.delivery_landmark) + ")" : ""}</div>` : ""}
         <div class="track-items">${o.items.map((it) => `${it.qty} × ${esc(it.item_name)}${it.item_notes ? ` <em>(${esc(it.item_notes)})</em>` : ""}`).join(", ")}</div>
         ${
           isCancelled
             ? `<div style="font-size:12.5px;color:var(--danger);font-weight:600">Reason: ${esc(o.rejection_reason || "Cancelled by restaurant")}</div>`
-            : `<div class="timeline">${TIMELINE_STEPS.map((st, idx) => {
+            : `<div class="timeline ${isDel ? "delivery-tl" : ""}">${steps.map((st, idx) => {
                 const cls = idx < stepIdx ? "done" : idx === stepIdx ? "active" : "";
                 return `<div class="tl-step ${cls}"><div class="tl-bar"></div>${esc(st)}</div>`;
               }).join("")}</div>`
@@ -504,17 +875,52 @@ async function placeOrder() {
     }));
   if (!items.length) return toast("Add at least one dish first.", "warning");
 
+  const isDelivery = state.orderType === "delivery";
+  const customerName = $("#customerName").value.trim();
+  const customerPhone = $("#customerPhone")?.value.trim() || "";
+  const deliveryAddress = $("#deliveryAddress")?.value.trim() || "";
+  const deliveryLandmark = $("#deliveryLandmark")?.value.trim() || "";
+
+  if (isDelivery) {
+    if (customerName.length < 2) return toast("Please enter your name for delivery.", "warning");
+    if (customerPhone.length < 7) return toast("Please enter a valid phone number.", "warning");
+    if (deliveryAddress.length < 8) return toast("Please enter your complete delivery address.", "warning");
+    saveDeliveryProfile();
+  }
+
+  if (isGpsRequiredNow() && !state.gps.verified) {
+    if (state.gps.status === "blocked") {
+      return toast(state.gps.message || "Outside allowed GPS radius.", "error", 5000);
+    }
+    toast("Please verify your GPS location first.", "warning", 4000);
+    verifyGpsLocation({ silent: false });
+    return;
+  }
+
   const btn = $("#placeOrderBtn");
   btn.disabled = true;
   btn.textContent = "Placing order…";
   try {
     const payload = {
-      table_number: state.table,
+      order_type: state.orderType,
       items,
       notes: $("#orderNotes").value,
-      customer_name: $("#customerName").value,
+      customer_name: customerName,
     };
-    if (qrToken) payload.qr_token = qrToken;
+    if (isDelivery) {
+      payload.customer_phone = customerPhone;
+      payload.delivery_address = deliveryAddress;
+      payload.delivery_landmark = deliveryLandmark;
+    } else {
+      payload.table_number = state.table;
+      if (qrToken) payload.qr_token = qrToken;
+    }
+    if (state.gps.lat !== null && state.gps.lng !== null) {
+      payload.gps_lat = state.gps.lat;
+      payload.gps_lng = state.gps.lng;
+      payload.gps_accuracy = state.gps.accuracy;
+    }
+
     const res = await api("/api/orders", "POST", payload);
     state.trackedCodes.unshift(res.order_code);
     state.trackedCodes = [...new Set(state.trackedCodes)];
@@ -522,13 +928,24 @@ async function placeOrder() {
     state.cart = {};
     saveCart();
     $("#orderNotes").value = "";
-    $("#customerName").value = "";
+    if (!isDelivery) $("#customerName").value = "";
     $("#cartCard").classList.remove("mobile-open");
-    toast(`Order ${res.order_code} placed!`, "success", 4500);
+    toast(
+      isDelivery ? `Delivery order ${res.order_code} placed!` : `Order ${res.order_code} placed!`,
+      "success",
+      4500
+    );
     await refreshAll();
     scrollTo({ top: 0, behavior: "smooth" });
   } catch (err) {
-    toast(err.message, "error");
+    toast(err.message, "error", 5000);
+    if (err.data && err.data.gps_guard) {
+      state.gps.status = "blocked";
+      state.gps.allowed = false;
+      state.gps.verified = false;
+      state.gps.message = err.message;
+      renderGpsUI();
+    }
   } finally {
     renderCart();
   }
@@ -567,6 +984,16 @@ function bindControls() {
   });
 
   document.addEventListener("click", (e) => {
+    const modeBtn = e.target.closest("[data-mode]");
+    if (modeBtn) {
+      switchOrderMode(modeBtn.dataset.mode);
+      return;
+    }
+    const gpsBtn = e.target.closest("[data-gps-verify]");
+    if (gpsBtn) {
+      verifyGpsLocation({ silent: false });
+      return;
+    }
     const catBtn = e.target.closest("[data-cat]");
     if (catBtn) {
       state.activeCategory = catBtn.dataset.cat;

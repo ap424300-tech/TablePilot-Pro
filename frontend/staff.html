@@ -108,7 +108,8 @@
       <button type="button" class="nav-item" data-tab="audit" data-roles="admin,manager"><span>Audit Log</span></button>
 
       <div class="side-footer">
-        <a class="nav-item" href="/menu.html?table=7" target="_blank" rel="noopener"><span>Preview Guest Menu ↗</span></a>
+        <a class="nav-item" href="/menu.html?table=7" target="_blank" rel="noopener"><span>Preview Dine-in Menu ↗</span></a>
+        <a class="nav-item" href="/menu.html?mode=delivery" target="_blank" rel="noopener"><span>Preview Delivery Menu ↗</span></a>
         <a class="nav-item" href="/" target="_blank" rel="noopener"><span>Public Website ↗</span></a>
       </div>
     </aside>
@@ -206,12 +207,18 @@
           <div class="panel">
             <div class="toolbar">
               <div class="toolbar-group">
-                <input class="input" id="histSearch" placeholder="Search code / customer">
+                <input class="input" id="histSearch" placeholder="Search code / customer / phone">
+                <select class="select" id="histType">
+                  <option value="">All types</option>
+                  <option value="dine_in">Dine-in</option>
+                  <option value="delivery">Delivery</option>
+                </select>
                 <select class="select" id="histStatus">
                   <option value="">All statuses</option>
                   <option>New</option><option>Accepted</option><option>Preparing</option>
-                  <option>Ready</option><option>Served</option><option>Paid</option>
-                  <option>Rejected</option><option>Cancelled</option>
+                  <option>Ready</option><option>Served</option>
+                  <option>Out for Delivery</option><option>Delivered</option>
+                  <option>Paid</option><option>Rejected</option><option>Cancelled</option>
                 </select>
                 <input class="input" id="histFrom" type="date" style="min-width:140px">
                 <input class="input" id="histTo" type="date" style="min-width:140px">
@@ -300,6 +307,41 @@
               <label class="check-label"><input type="checkbox" name="accepting_orders" id="settingAccepting"> Accepting new QR orders</label>
               <label class="check-label"><input type="checkbox" name="require_admin_otp" id="settingRequireOtp"> Require OTP verification after Admin password sign-in</label>
             </div>
+
+            <div class="settings-divider"></div>
+            <h3 style="margin:0 0 6px">🛵 Home Delivery Options</h3>
+            <p style="margin:0 0 12px;font-size:13px;color:var(--ink-muted)">Configure doorstep delivery pricing, minimum order value, ETA, and maximum service radius.</p>
+            <div class="check-row" style="margin-bottom:12px">
+              <label class="check-label"><input type="checkbox" name="delivery_enabled" id="settingDeliveryEnabled"> Enable Home Delivery ordering</label>
+            </div>
+            <div class="form-grid">
+              <div class="field"><label>Flat delivery fee</label><input class="input" name="delivery_fee" type="number" min="0" max="10000" step="1"></div>
+              <div class="field"><label>Free delivery above (0 = never free)</label><input class="input" name="free_delivery_above" type="number" min="0" max="100000" step="1"></div>
+              <div class="field"><label>Minimum delivery order</label><input class="input" name="delivery_min_order" type="number" min="0" max="100000" step="1"></div>
+              <div class="field"><label>Estimated delivery time (minutes)</label><input class="input" name="delivery_eta_min" type="number" min="10" max="180" step="1"></div>
+              <div class="field"><label>Max delivery radius (km)</label><input class="input" name="delivery_max_km" type="number" min="0.5" max="50" step="0.5"></div>
+            </div>
+
+            <div class="settings-divider"></div>
+            <h3 style="margin:0 0 6px">🛡 GPS Guard (Location Verification)</h3>
+            <p style="margin:0 0 12px;font-size:13px;color:var(--ink-muted)">Block fake/remote dine-in QR orders outside your premises and reject out-of-range delivery pins.</p>
+            <div class="check-row" style="margin-bottom:12px">
+              <label class="check-label"><input type="checkbox" name="gps_guard_enabled" id="settingGpsEnabled"> Enable GPS Guard enforcement</label>
+              <label class="check-label"><input type="checkbox" name="gps_guard_require_dine_in" id="settingGpsDineIn"> Enforce for Dine-in orders</label>
+              <label class="check-label"><input type="checkbox" name="gps_guard_require_delivery" id="settingGpsDelivery"> Enforce for Delivery orders</label>
+            </div>
+            <div class="form-grid">
+              <div class="field"><label>Restaurant Latitude</label><input class="input" name="restaurant_lat" id="settingRestLat" type="text" placeholder="e.g. 12.971599"></div>
+              <div class="field"><label>Restaurant Longitude</label><input class="input" name="restaurant_lng" id="settingRestLng" type="text" placeholder="e.g. 77.594566"></div>
+              <div class="field"><label>Dine-in geofence radius (meters)</label><input class="input" name="gps_radius_m" type="number" min="25" max="2000" step="5"></div>
+              <div class="field"><label>Max allowed GPS inaccuracy (±meters)</label><input class="input" name="gps_max_accuracy_m" type="number" min="20" max="5000" step="10"></div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 16px;align-items:center">
+              <button type="button" class="btn btn-sm btn-dark" id="captureRestGpsBtn">📍 Use my current location</button>
+              <button type="button" class="btn btn-sm" id="clearRestGpsBtn">Clear coordinates</button>
+              <small id="gpsConfigHint" style="color:var(--ink-muted)"></small>
+            </div>
+
             <button type="submit" class="btn btn-primary">Save settings</button>
           </form>
         </section>

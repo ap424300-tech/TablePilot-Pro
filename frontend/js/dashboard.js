@@ -33,7 +33,13 @@ const TAB_TITLES = {
   audit: "Audit Log",
 };
 
-const KANBAN_COLS = ["New", "Accepted", "Preparing", "Ready", "Served"];
+const KANBAN_COLS = [
+  { key: "New", label: "New", statuses: ["New"] },
+  { key: "Accepted", label: "Accepted", statuses: ["Accepted"] },
+  { key: "Preparing", label: "Preparing", statuses: ["Preparing"] },
+  { key: "Ready", label: "Ready", statuses: ["Ready"] },
+  { key: "Served", label: "Served / Out", statuses: ["Served", "Out for Delivery", "Delivered"] },
+];
 const TABLE_STATUSES = ["Available", "Occupied", "Reserved", "Cleaning", "Disabled"];
 const ENQ_STATUSES = ["New", "Contacted", "Converted", "Closed"];
 const STAFF_ROLES = ["admin", "manager", "kitchen", "waiter"];
@@ -210,7 +216,7 @@ function renderOrdersKpis(s) {
   $("#ordersKpis").innerHTML = `
     <div class="kpi-card"><div class="kpi-label">Today's Paid Sales</div><div class="kpi-value">${money(s.sales)}</div><div class="kpi-sub">${s.paid_count} settled order${s.paid_count === 1 ? "" : "s"}</div></div>
     <div class="kpi-card"><div class="kpi-label">Orders Today</div><div class="kpi-value">${s.orders}</div><div class="kpi-sub">${s.cancelled_count} rejected/cancelled</div></div>
-    <div class="kpi-card"><div class="kpi-label">Open Tickets</div><div class="kpi-value" style="color:${s.open ? "var(--brand)" : "inherit"}">${s.open}</div><div class="kpi-sub">Active in kitchen/floor</div></div>
+    <div class="kpi-card"><div class="kpi-label">Open Tickets</div><div class="kpi-value" style="color:${s.open ? "var(--brand)" : "inherit"}">${s.open}</div><div class="kpi-sub">${s.open_delivery || 0} delivery · ${Math.max(0, s.open - (s.open_delivery || 0))} dine-in</div></div>
     <div class="kpi-card"><div class="kpi-label">Avg. Order Value</div><div class="kpi-value">${money(s.avg_order)}</div><div class="kpi-sub">Paid orders today</div></div>
     <div class="kpi-card"><div class="kpi-label">Tables Occupied</div><div class="kpi-value">${s.occupied_tables}/${s.total_tables}</div><div class="kpi-sub">${s.sold_out} dish${s.sold_out === 1 ? "" : "es"} sold out</div></div>
   `;
@@ -250,6 +256,7 @@ function orderActionsHtml(order) {
   const btns = [];
   const role = dash.user.role;
   const st = order.status;
+  const isDelivery = order.order_type === "delivery";
 
   if (st === "New") {
     if (can("admin", "manager", "kitchen", "waiter"))
@@ -268,10 +275,20 @@ function orderActionsHtml(order) {
       btns.push(`<button type="button" class="btn btn-sm btn-danger" data-order-reject="${order.id}:Cancelled">Cancel</button>`);
   } else if (st === "Ready") {
     if (can("admin", "manager", "waiter")) {
-      btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-set="${order.id}:Served">Mark served</button>`);
+      if (isDelivery) {
+        btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-set="${order.id}:Out for Delivery">Out for delivery</button>`);
+      } else {
+        btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-set="${order.id}:Served">Mark served</button>`);
+      }
       btns.push(`<button type="button" class="btn btn-sm btn-dark" data-order-pay="${order.id}">Settle paid</button>`);
     }
-  } else if (st === "Served") {
+  } else if (st === "Out for Delivery") {
+    if (can("admin", "manager", "waiter")) {
+      btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-set="${order.id}:Delivered">Mark delivered</button>`);
+      btns.push(`<button type="button" class="btn btn-sm btn-dark" data-order-pay="${order.id}">Settle paid</button>`);
+      btns.push(`<button type="button" class="btn btn-sm btn-danger" data-order-reject="${order.id}:Cancelled">Cancel</button>`);
+    }
+  } else if (st === "Served" || st === "Delivered") {
     if (can("admin", "manager", "waiter")) {
       btns.push(`<button type="button" class="btn btn-sm btn-primary" data-order-pay="${order.id}">Mark paid</button>`);
       btns.push(`<button type="button" class="btn btn-sm btn-danger" data-order-reject="${order.id}:Cancelled">Cancel</button>`);
@@ -280,38 +297,61 @@ function orderActionsHtml(order) {
   return btns.join("");
 }
 
+function fmtDist(m) {
+  if (m === null || m === undefined) return "";
+  return Number(m) >= 1000 ? `${(Number(m) / 1000).toFixed(1)}km` : `${Math.round(Number(m))}m`;
+}
+
 function renderKanban(orders) {
-  $("#kanbanBoard").innerHTML = KANBAN_COLS.map((status) => {
-    const colOrders = orders.filter((o) => o.status === status);
+  $("#kanbanBoard").innerHTML = KANBAN_COLS.map((col) => {
+    const colOrders = orders.filter((o) => col.statuses.includes(o.status));
     return `
       <div class="kanban-col">
         <div class="kanban-head">
-          <span>${esc(status)}</span>
-          <span class="status-pill st-${esc(status)}">${colOrders.length}</span>
+          <span>${esc(col.label)}</span>
+          <span class="status-pill st-${esc(col.key)}">${colOrders.length}</span>
         </div>
         ${
           colOrders.length
             ? colOrders
-                .map(
-                  (o) => `
+                .map((o) => {
+                  const isDel = o.order_type === "delivery";
+                  const stShort = String(o.status || "").split(" ")[0];
+                  const hasCoords = o.gps_lat !== null && o.gps_lat !== undefined && o.gps_lng !== null && o.gps_lng !== undefined;
+                  const mapUrl = hasCoords ? `https://www.google.com/maps?q=${encodeURIComponent(o.gps_lat + "," + o.gps_lng)}` : "";
+                  return `
               <article class="ticket-card">
+                <div class="ticket-type-row">
+                  <span class="ticket-type-pill ${isDel ? "delivery" : "dine_in"}">${isDel ? "🛵 Delivery" : "🍽 Dine-in"}</span>
+                  ${o.gps_verified ? `<span class="ticket-gps-pill">GPS ✓ ${esc(fmtDist(o.gps_distance_m))}</span>` : ""}
+                  ${col.statuses.length > 1 ? `<span class="status-pill st-${esc(stShort)}" style="font-size:10px;padding:1px 6px">${esc(o.status)}</span>` : ""}
+                </div>
                 <div class="ticket-top">
-                  <strong>Table ${o.table_no}</strong>
+                  <strong>${isDel ? esc(o.customer_name || "Delivery Guest") : "Table " + o.table_no}</strong>
                   <span style="font-size:11.5px;color:var(--ink-muted)">${formatTimeAgo(o.created)}</span>
                 </div>
-                <div class="ticket-meta">${esc(o.code)}${o.customer_name ? " · " + esc(o.customer_name) : ""}</div>
+                <div class="ticket-meta">${esc(o.code)}${!isDel && o.customer_name ? " · " + esc(o.customer_name) : ""}</div>
+                ${
+                  isDel
+                    ? `<div class="ticket-delivery-info">
+                        ${o.customer_phone ? `<div>📞 <strong>${esc(o.customer_phone)}</strong></div>` : ""}
+                        ${o.delivery_address ? `<div>📍 ${esc(o.delivery_address)}${o.delivery_landmark ? " (" + esc(o.delivery_landmark) + ")" : ""}</div>` : ""}
+                        ${mapUrl ? `<div><a href="${esc(mapUrl)}" target="_blank" rel="noopener">Open customer GPS pin ↗</a></div>` : ""}
+                      </div>`
+                    : ""
+                }
                 <ul class="ticket-items">
                   ${o.items.map((it) => `<li><b>${it.qty}×</b> ${esc(it.item_name)}${it.item_notes ? ` <em style="color:var(--warning)">(${esc(it.item_notes)})</em>` : ""}</li>`).join("")}
                 </ul>
                 ${o.notes ? `<div class="ticket-note">Note: ${esc(o.notes)}</div>` : ""}
                 <div class="ticket-total">
-                  <span>${money(o.total)}</span>
+                  <span>${money(o.total)}${isDel && o.delivery_fee ? ` <small style="font-weight:500;color:var(--ink-muted)">(incl. ${money(o.delivery_fee)} del.)</small>` : ""}</span>
                   <small style="font-weight:600;color:var(--ink-muted)">${esc(o.payment_status)}</small>
                 </div>
                 <div class="ticket-actions">${orderActionsHtml(o)}</div>
               </article>
-            `
-                )
+            `;
+                })
                 .join("")
             : `<div style="font-size:12.5px;color:var(--ink-muted);text-align:center;padding:24px 8px">No orders</div>`
         }
@@ -870,10 +910,12 @@ function openCategoriesModal() {
 async function loadHistory() {
   const params = new URLSearchParams();
   const q = $("#histSearch").value.trim();
+  const type = $("#histType") ? $("#histType").value : "";
   const st = $("#histStatus").value;
   const from = $("#histFrom").value;
   const to = $("#histTo").value;
   if (q) params.set("q", q);
+  if (type) params.set("order_type", type);
   if (st) params.set("status", st);
   if (from) params.set("from", from);
   if (to) params.set("to", to);
@@ -888,23 +930,29 @@ async function loadHistory() {
   }
   $("#historyTable").innerHTML = `
     <table class="data-table">
-      <thead><tr><th>Code</th><th>Table</th><th>Items</th><th>Total</th><th>Status</th><th>Payment</th><th>Created</th><th>Handled by</th></tr></thead>
+      <thead><tr><th>Code</th><th>Type / Location</th><th>Items</th><th>Total</th><th>GPS</th><th>Status</th><th>Payment</th><th>Created</th><th>Handled by</th></tr></thead>
       <tbody>
         ${rows
-          .map(
-            (o) => `
+          .map((o) => {
+            const isDel = o.order_type === "delivery";
+            const stShort = String(o.status || "").split(" ")[0];
+            return `
           <tr>
             <td><strong>${esc(o.code)}</strong></td>
-            <td>Table ${o.table_no}</td>
+            <td>
+              <span class="ticket-type-pill ${isDel ? "delivery" : "dine_in"}">${isDel ? "Delivery" : "Dine-in"}</span>
+              <div style="font-size:12px;color:var(--ink-soft);margin-top:2px">${isDel ? esc(o.customer_phone || o.customer_name || "—") : "Table " + o.table_no}</div>
+            </td>
             <td style="max-width:260px;font-size:12.5px">${o.items.map((it) => `${it.qty}× ${esc(it.item_name)}`).join(", ")}</td>
-            <td><strong>${money(o.total)}</strong></td>
-            <td><span class="status-pill st-${esc(o.status)}">${esc(o.status)}</span></td>
+            <td><strong>${money(o.total)}</strong>${isDel && o.delivery_fee ? `<div style="font-size:11px;color:var(--ink-muted)">+${money(o.delivery_fee)} fee</div>` : ""}</td>
+            <td>${o.gps_verified ? `<span class="ticket-gps-pill">✓ ${esc(fmtDist(o.gps_distance_m))}</span>` : `<span style="font-size:12px;color:var(--ink-muted)">—</span>`}</td>
+            <td><span class="status-pill st-${esc(stShort)}">${esc(o.status)}</span></td>
             <td>${esc(o.payment_method || o.payment_status)}</td>
             <td>${formatDateTime(o.created)}</td>
             <td>${esc(o.handled_by || "—")}</td>
           </tr>
-        `
-          )
+        `;
+          })
           .join("")}
       </tbody>
     </table>
@@ -973,8 +1021,14 @@ async function loadAnalytics() {
       .join("")}</div>`;
   };
 
+  const orderTypeRows = (data.order_type_breakdown || []).map((x) => ({
+    ...x,
+    label: x.order_type === "delivery" ? "Delivery" : "Dine-in",
+  }));
+
   $("#analyticsCharts").innerHTML = `
     <div class="chart-card"><h3>Daily Paid Revenue</h3>${dailySvg}</div>
+    <div class="chart-card"><h3>Dine-in vs Delivery</h3>${barList(orderTypeRows, "label", "count", (x) => `${x.count} (${money(x.revenue)})`, "green")}</div>
     <div class="chart-card"><h3>Top Selling Dishes</h3>${barList(data.top_dishes, "name", "qty", (x) => `${x.qty} (${money(x.revenue)})`)}</div>
     <div class="chart-card"><h3>Revenue by Category</h3>${barList(data.category_revenue, "category", "revenue", (x) => money(x.revenue), "navy")}</div>
     <div class="chart-card"><h3>Payment Methods</h3>${barList(data.payment_breakdown, "method", "revenue", (x) => `${money(x.revenue)} (${x.count})`, "green")}</div>
@@ -1128,6 +1182,21 @@ async function loadSettings() {
     if (!field) continue;
     if (field.type === "checkbox") field.checked = v === "1";
     else field.value = v;
+  }
+  updateGpsHint();
+}
+
+function updateGpsHint() {
+  const hint = $("#gpsConfigHint");
+  if (!hint) return;
+  const lat = $("#settingRestLat")?.value.trim();
+  const lng = $("#settingRestLng")?.value.trim();
+  if (lat && lng) {
+    hint.textContent = `Configured pin: ${lat}, ${lng}`;
+    hint.style.color = "var(--success)";
+  } else {
+    hint.textContent = "Set restaurant coordinates before enabling GPS Guard enforcement.";
+    hint.style.color = "var(--ink-muted)";
   }
 }
 
@@ -1355,16 +1424,55 @@ $("#enqStatusFilter").onchange = loadEnquiries;
 $("#addStaffBtn").onclick = () => openStaffModal(null);
 $("#reloadAuditBtn").onclick = loadAudit;
 
+$("#captureRestGpsBtn").onclick = () => {
+  if (!("geolocation" in navigator)) {
+    return toast("Geolocation is not supported in this browser.", "error");
+  }
+  const btn = $("#captureRestGpsBtn");
+  btn.disabled = true;
+  btn.textContent = "Locating…";
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      $("#settingRestLat").value = pos.coords.latitude.toFixed(6);
+      $("#settingRestLng").value = pos.coords.longitude.toFixed(6);
+      updateGpsHint();
+      toast(`Captured coordinates (±${Math.round(pos.coords.accuracy)} m). Click Save settings.`, "success", 4500);
+      btn.disabled = false;
+      btn.textContent = "📍 Use my current location";
+    },
+    (err) => {
+      toast(err.message || "Could not get your current location.", "error");
+      btn.disabled = false;
+      btn.textContent = "📍 Use my current location";
+    },
+    { enableHighAccuracy: true, timeout: 12000 }
+  );
+};
+
+$("#clearRestGpsBtn").onclick = () => {
+  $("#settingRestLat").value = "";
+  $("#settingRestLng").value = "";
+  updateGpsHint();
+};
+
+$("#settingRestLat").oninput = updateGpsHint;
+$("#settingRestLng").oninput = updateGpsHint;
+
 $("#settingsForm").onsubmit = async (e) => {
   e.preventDefault();
   const f = e.target;
   const payload = Object.fromEntries(new FormData(f));
   payload.accepting_orders = f.accepting_orders.checked ? "1" : "0";
   payload.require_admin_otp = f.require_admin_otp.checked ? "1" : "0";
+  payload.delivery_enabled = f.delivery_enabled.checked ? "1" : "0";
+  payload.gps_guard_enabled = f.gps_guard_enabled.checked ? "1" : "0";
+  payload.gps_guard_require_dine_in = f.gps_guard_require_dine_in.checked ? "1" : "0";
+  payload.gps_guard_require_delivery = f.gps_guard_require_delivery.checked ? "1" : "0";
   try {
     const saved = await api("/api/admin/settings", "PATCH", payload);
     setCurrencySymbol(saved.currency_symbol);
     $("#sideRestName").textContent = saved.restaurant_name;
+    updateGpsHint();
     toast("Settings saved successfully.", "success");
   } catch (err) {
     toast(err.message, "error");
