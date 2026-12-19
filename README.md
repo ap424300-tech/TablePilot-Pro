@@ -91,11 +91,36 @@ chmod +x run_mac_linux.sh
 
 > On first launch with an empty `staff_users` table, if `ADMIN_PASSWORD` is not set, a strong random password is generated and **printed once in the terminal**. Change it immediately after signing in.
 
-### Production Server Example (Waitress)
-```powershell
-waitress-serve --host=0.0.0.0 --port=5000 app:app
+### Production Deployment
+
+#### Option A: Render (using `render.yaml`)
+1. Push your latest code to GitHub (`main` branch).
+2. In Render, choose **New → Blueprint** and select `TablePilot-Pro` (it detects [render.yaml](render.yaml)).
+3. Fill in the secret environment variables prompted by Render (`ADMIN_PASSWORD`, `STAFF_PIN`, `SMTP_PASS` — your 16-char Gmail App Password — and optionally SMS/WhatsApp keys).
+4. **Important for live data:** On paid Render plans, uncomment the `disk:` section in `render.yaml` and set `DATABASE_PATH=/var/data/tablepilot_v2.db` and `UPLOAD_DIR=/var/data/uploads` so orders and uploaded dish photos persist across redeploys.
+
+#### Option B: Railway / Fly.io / Any Docker Host
+This repo includes a production non-root [Dockerfile](Dockerfile), [.dockerignore](.dockerignore), and [Procfile](Procfile):
+```bash
+docker build -t tablepilot-pro .
+docker run -d -p 5000:5000 \
+  -e ADMIN_USERNAME=Ayush15 \
+  -e ADMIN_PASSWORD="your-strong-password" \
+  -e SMTP_HOST=smtp.gmail.com -e SMTP_PORT=465 \
+  -e SMTP_USER=ap424300@gmail.com -e SMTP_FROM=ap424300@gmail.com \
+  -e SMTP_PASS="your-16-char-app-password" \
+  -v tablepilot_data:/app/data \
+  -e DATABASE_PATH=/app/data/tablepilot_v2.db \
+  -e UPLOAD_DIR=/app/data/uploads \
+  tablepilot-pro
 ```
-Always deploy behind an HTTPS reverse proxy (e.g., Nginx, Caddy, Cloudflare) and set `SECURE_COOKIES=true`.
+*(Run with a single Gunicorn worker + threads, as configured in `Procfile` and `Dockerfile`, so SQLite WAL writes and in-memory rate limiting stay consistent.)*
+
+#### Option C: Windows Server (Waitress)
+```powershell
+python wsgi.py
+```
+Always deploy behind an HTTPS reverse proxy (Nginx, Caddy, Cloudflare, or your host's TLS terminator) with `TRUST_PROXY=true`, `SECURE_COOKIES=true`, and `OTP_DEV_CONSOLE=false`.
 
 ---
 

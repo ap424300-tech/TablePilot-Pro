@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from flask import Flask, Response, g, jsonify, make_response, request, send_from_directory
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from auth import (
@@ -50,6 +51,8 @@ from config import (
     STAFF_PIN_IS_AUTO,
     STAFF_ROLES,
     TABLE_STATUSES,
+    TRUST_PROXY,
+    TRUST_PROXY_HOPS,
     UPLOAD_DIR,
 )
 from db import (
@@ -75,6 +78,8 @@ from qr_util import qr_svg
 
 app = Flask(__name__, static_folder=FRONTEND_DIR, static_url_path="")
 app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
+if TRUST_PROXY:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=TRUST_PROXY_HOPS, x_proto=TRUST_PROXY_HOPS, x_host=TRUST_PROXY_HOPS)
 app.teardown_appcontext(close_db)
 
 PHONE_RE = re.compile(r"^[+0-9][0-9\s\-().]{6,20}$")
@@ -92,6 +97,8 @@ def add_security_headers(resp):
     resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if SECURE_COOKIES or request.is_secure:
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     if request.path.startswith("/api/"):
         resp.headers.setdefault("Cache-Control", "no-store")
     return resp

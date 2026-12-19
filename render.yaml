@@ -1,0 +1,57 @@
+services:
+  - type: web
+    name: tablepilot-pro
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --workers 1 --threads 4 --timeout 60 --bind 0.0.0.0:$PORT wsgi:app
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: ENVIRONMENT
+        value: production
+      - key: TRUST_PROXY
+        value: "true"
+      - key: SECURE_COOKIES
+        value: "true"
+      - key: OTP_DEV_CONSOLE
+        value: "false"
+      - key: ADMIN_USERNAME
+        value: Ayush15
+      - key: ADMIN_EMAIL
+        value: ap424300@gmail.com
+      - key: ADMIN_PHONE
+        value: "+91 7535970735"
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: STAFF_PIN
+        sync: false
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "465"
+      - key: SMTP_USER
+        value: ap424300@gmail.com
+      - key: SMTP_FROM
+        value: ap424300@gmail.com
+      - key: SMTP_PASS
+        sync: false
+      - key: SMS_API_URL
+        sync: false
+      - key: SMS_API_KEY
+        sync: false
+      - key: WHATSAPP_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: RESTAURANT_WHATSAPP_TO
+        sync: false
+    # Recommended on paid Render plans so SQLite & uploaded dish photos persist across redeploys:
+    # disk:
+    #   name: tablepilot-data
+    #   mountPath: /var/data
+    #   sizeGB: 1
+    # Then also set:
+    #   DATABASE_PATH=/var/data/tablepilot_v2.db
+    #   UPLOAD_DIR=/var/data/uploads

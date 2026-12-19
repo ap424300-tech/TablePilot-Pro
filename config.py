@@ -26,11 +26,14 @@ def _load_dotenv(path):
 _load_dotenv(os.path.join(ROOT, ".env"))
 
 DB_PATH = os.environ.get("DATABASE_PATH") or os.path.join(ROOT, "tablepilot_v2.db")
-UPLOAD_DIR = os.path.join(ROOT, "frontend", "uploads")
+UPLOAD_DIR = os.environ.get("UPLOAD_DIR") or os.path.join(ROOT, "frontend", "uploads")
 FRONTEND_DIR = os.path.join(ROOT, "frontend")
 
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "5000"))
+TRUST_PROXY = os.environ.get("TRUST_PROXY", "").lower() in ("1", "true", "yes")
+TRUST_PROXY_HOPS = max(1, int(os.environ.get("TRUST_PROXY_HOPS", "1")))
+ENVIRONMENT = os.environ.get("ENVIRONMENT", "development").strip().lower()
 
 MAX_CONTENT_LENGTH = 5 * 1024 * 1024  # 5 MB max upload/request
 SESSION_COOKIE_NAME = "tp_session"
