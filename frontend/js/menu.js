@@ -25,6 +25,9 @@ const state = {
     allow_pay_before: true,
     allow_pay_after: true,
     upi_id: "",
+    upi_qr_enabled: false,
+    razorpay_enabled: false,
+    razorpay_key_id: "",
     gps_guard_enabled: false,
     gps_guard_configured: false,
     gps_guard_require_dine_in: true,
@@ -266,12 +269,49 @@ function applyPaymentTimingUI() {
   const method = $("#payMethodSelect")?.value || "UPI";
   const upiId = (state.restaurant.upi_id || "").trim();
   const upiBox = $("#upiInfoBox");
+  const qrWrap = $("#cartUpiQrWrap");
+  const qrSetup = $("#cartUpiSetupNote");
+  const qrImg = $("#cartUpiQrImg");
+  const qrLbl = $("#cartUpiQrLabel");
+
+  // Compute current cart total for exact live UPI QR inside "Your order"
+  let cartSub = 0;
+  for (const [idStr, entry] of Object.entries(state.cart)) {
+    const it = state.menu.find((m) => m.id === Number(idStr));
+    if (it && entry && entry.qty > 0) cartSub += it.price * entry.qty;
+  }
+  const cartTotal = cartSub > 0 ? calcBill(cartSub).total : 0;
+
   if (upiBox) {
     if (isBefore && method === "UPI" && upiId) {
       $("#upiIdText").textContent = upiId;
       upiBox.hidden = false;
     } else {
       upiBox.hidden = true;
+    }
+  }
+  if (qrWrap && qrImg && qrSetup) {
+    if (isBefore && method === "UPI") {
+      if (upiId && cartTotal >= 1) {
+        const note = isDelivery ? "Delivery Order" : `Table ${state.table || ""}`.trim();
+        const nextSrc = `/api/payments/upi-qr.svg?amount=${encodeURIComponent(cartTotal)}&note=${encodeURIComponent(note)}`;
+        if (qrImg.dataset.src !== nextSrc) {
+          qrImg.src = nextSrc;
+          qrImg.dataset.src = nextSrc;
+        }
+        if (qrLbl) qrLbl.textContent = `Scan to pay ${money(cartTotal)} via GPay / PhonePe / Paytm`;
+        qrWrap.hidden = false;
+        qrSetup.hidden = true;
+      } else if (upiId && cartTotal === 0) {
+        qrWrap.hidden = true;
+        qrSetup.hidden = true;
+      } else {
+        qrWrap.hidden = true;
+        qrSetup.hidden = false;
+      }
+    } else {
+      qrWrap.hidden = true;
+      qrSetup.hidden = true;
     }
   }
 
@@ -769,6 +809,36 @@ function renderCart() {
   }
 
   const estPrepMin = estimateCartPrepMin(lines);
+  if (typeof applyPaymentTimingUI === "function") {
+    // Keep live exact-amount UPI QR inside "Your order" synced with cart total
+    const qrWrap = $("#cartUpiQrWrap");
+    const qrImg = $("#cartUpiQrImg");
+    const qrLbl = $("#cartUpiQrLabel");
+    const qrSetup = $("#cartUpiSetupNote");
+    const method = $("#payMethodSelect")?.value || "UPI";
+    const upiId = (state.restaurant.upi_id || "").trim();
+    if (qrWrap && qrImg && qrSetup) {
+      if (state.paymentTiming === "before" && method === "UPI") {
+        if (upiId && bill.total >= 1) {
+          const note = isDelivery ? "Delivery Order" : `Table ${state.table || ""}`.trim();
+          const nextSrc = `/api/payments/upi-qr.svg?amount=${encodeURIComponent(bill.total)}&note=${encodeURIComponent(note)}`;
+          if (qrImg.dataset.src !== nextSrc) {
+            qrImg.src = nextSrc;
+            qrImg.dataset.src = nextSrc;
+          }
+          if (qrLbl) qrLbl.textContent = `Scan to pay ${money(bill.total)} via GPay / PhonePe / Paytm`;
+          qrWrap.hidden = false;
+          qrSetup.hidden = true;
+        } else {
+          qrWrap.hidden = true;
+          qrSetup.hidden = Boolean(upiId);
+        }
+      } else {
+        qrWrap.hidden = true;
+        qrSetup.hidden = true;
+      }
+    }
+  }
   $("#cartBill").innerHTML = `
     <div class="bill-row"><span>Subtotal</span><span>${money(bill.subtotal)}</span></div>
     ${bill.gstRate > 0 ? `<div class="bill-row"><span>GST (${bill.gstRate}%)</span><span>${money(bill.tax)}</span></div>` : ""}
@@ -845,6 +915,11 @@ async function refreshTrackedOrders() {
             ${formatPrepBadge(o)}
           </div>
           <div style="display:flex;align-items:center;gap:8px">
+            ${
+              !isCancelled && o.payment_status !== "Paid"
+                ? `<button type="button" class="btn btn-sm btn-primary" data-pay-order="${esc(o.code)}">Pay Online</button>`
+                : ""
+            }
             <span class="status-badge status-${esc(stCls)}">${esc(o.status)}</span>
             <button type="button" class="btn btn-ghost btn-sm" data-dismiss-track="${esc(o.code)}" title="Hide from view">✕</button>
           </div>
@@ -1070,6 +1145,7 @@ async function placeOrder() {
     if ($("#payRefInput")) $("#payRefInput").value = "";
     if (!isDelivery) $("#customerName").value = "";
     $("#cartCard").classList.remove("mobile-open");
+    const wasPayBefore = state.paymentTiming === "before";
     toast(
       `${isDelivery ? "Delivery order" : "Order"} ${res.order_code} placed! Est. prep ~${res.estimated_prep_min || 15} min.`,
       "success",
@@ -1077,6 +1153,9 @@ async function placeOrder() {
     );
     await refreshAll();
     scrollTo({ top: 0, behavior: "smooth" });
+    if (wasPayBefore) {
+      openOnlinePaymentModal(res.order_code);
+    }
   } catch (err) {
     toast(err.message, "error", 5000);
     if (err.data && err.data.gps_guard) {
@@ -1089,6 +1168,171 @@ async function placeOrder() {
   } finally {
     renderCart();
   }
+}
+
+function loadRazorpayScript() {
+  return new Promise((resolve, reject) => {
+    if (window.Razorpay) return resolve(window.Razorpay);
+    const s = document.createElement("script");
+    s.src = "https://checkout.razorpay.com/v1/checkout.js";
+    s.onload = () => resolve(window.Razorpay);
+    s.onerror = () => reject(new Error("Could not load Razorpay Checkout script."));
+    document.head.appendChild(s);
+  });
+}
+
+async function openOnlinePaymentModal(orderCode) {
+  let info;
+  try {
+    info = await api(`/api/orders/${encodeURIComponent(orderCode)}/payment-options`);
+  } catch (err) {
+    return toast(err.message || "Could not load payment details.", "error");
+  }
+
+  if (info.payment_status === "Paid") {
+    return toast(`Order ${info.order_code} is already Paid!`, "success");
+  }
+
+  const rzpHtml = info.razorpay_enabled
+    ? `
+      <div class="pay-option-card">
+        <h4><span>Card / UPI / Netbanking / Wallet</span><span class="badge badge-veg">Instant Verify</span></h4>
+        <p style="margin:0;font-size:12.5px;color:var(--ink-soft)">Secure online checkout powered by Razorpay. Order flips to <strong>Paid ✓</strong> automatically.</p>
+        <button type="button" class="btn btn-primary btn-block" id="payRzpBtn">Pay ${money(info.total)} Online Now</button>
+      </div>
+    `
+    : `
+      <div class="pay-option-card">
+        <h4><span>Online Gateway (Razorpay)</span><span class="badge badge-muted">Setup needed</span></h4>
+        <div class="pay-muted-note">Card / Netbanking gateway is ready — add <code>RAZORPAY_KEY_ID</code> and <code>RAZORPAY_KEY_SECRET</code> in <code>.env</code> to enable instant online checkout.</div>
+      </div>
+    `;
+
+  const upiHtml = info.upi_id
+    ? `
+      <div class="pay-option-card">
+        <h4><span>Scan &amp; Pay via UPI</span><span class="badge badge-featured">0% Fee</span></h4>
+        <div class="upi-qr-wrap">
+          <img src="${esc(info.upi_qr_url)}?_=${Date.now()}" alt="UPI QR for ${esc(info.order_code)}">
+        </div>
+        <div class="upi-info-box" style="margin:0">
+          <span>UPI ID: <strong>${esc(info.upi_id)}</strong></span>
+          <button type="button" class="btn btn-sm" id="modalCopyUpiBtn">Copy</button>
+        </div>
+        <a class="btn btn-dark btn-block btn-sm" href="${esc(info.upi_uri)}">Open UPI App (GPay / PhonePe / Paytm) ↗</a>
+        <form id="submitUtrForm" style="display:grid;gap:8px;padding-top:8px;border-top:1px dashed var(--line)">
+          <label for="modalUtrInput" style="font-size:12px;font-weight:700;color:var(--ink-soft)">Already paid? Submit UPI / UTR Reference ID</label>
+          <div style="display:flex;gap:8px">
+            <input class="input" id="modalUtrInput" maxlength="64" required value="${esc(info.payment_ref || "")}" placeholder="e.g. 435612345678">
+            <button type="submit" class="btn btn-primary btn-sm">Submit</button>
+          </div>
+        </form>
+      </div>
+    `
+    : `
+      <div class="pay-option-card">
+        <h4><span>UPI QR Code</span><span class="badge badge-muted">Setup needed</span></h4>
+        <div class="pay-muted-note">Add your restaurant <strong>UPI ID</strong> in <strong>Staff Portal → Settings → Payment Timing Options</strong> to display an exact-amount scannable UPI QR here.</div>
+      </div>
+    `;
+
+  openModal({
+    title: `Pay Before Meal — ${info.order_code}`,
+    bodyHtml: `
+      <div class="pay-modal-summary">
+        <div>
+          <small>${info.order_type === "delivery" ? "Home Delivery" : "Dine-in"} · ${esc(info.restaurant_name)}</small>
+          <span style="font-size:13px;font-weight:700">${esc(info.order_code)}</span>
+        </div>
+        <strong>${money(info.total)}</strong>
+      </div>
+      ${rzpHtml}
+      ${upiHtml}
+      <div class="modal-actions">
+        <button type="button" class="btn" data-modal-close>I'll pay later</button>
+      </div>
+    `,
+    onMount(el, close) {
+      const rzpBtn = el.querySelector("#payRzpBtn");
+      if (rzpBtn) {
+        rzpBtn.onclick = async () => {
+          rzpBtn.disabled = true;
+          rzpBtn.textContent = "Starting secure checkout…";
+          try {
+            const [Razorpay, orderData] = await Promise.all([
+              loadRazorpayScript(),
+              api("/api/payments/razorpay/create-order", "POST", { order_code: info.order_code }),
+            ]);
+            const rzp = new Razorpay({
+              key: orderData.key_id,
+              amount: orderData.amount,
+              currency: orderData.currency,
+              name: orderData.restaurant_name,
+              description: `Order ${orderData.order_code}`,
+              order_id: orderData.razorpay_order_id,
+              prefill: {
+                name: orderData.customer_name || "",
+                contact: orderData.customer_phone || "",
+              },
+              theme: { color: "#d95b16" },
+              handler: async (response) => {
+                try {
+                  await api("/api/payments/razorpay/verify", "POST", {
+                    order_code: orderData.order_code,
+                    razorpay_order_id: response.razorpay_order_id,
+                    razorpay_payment_id: response.razorpay_payment_id,
+                    razorpay_signature: response.razorpay_signature,
+                  });
+                  toast(`Payment successful! Order ${orderData.order_code} is PAID.`, "success", 5000);
+                  close();
+                  await refreshTrackedOrders();
+                } catch (err) {
+                  toast(err.message || "Payment verification failed.", "error", 5000);
+                }
+              },
+              modal: {
+                ondismiss: () => {
+                  rzpBtn.disabled = false;
+                  rzpBtn.textContent = `Pay ${money(info.total)} Online Now`;
+                },
+              },
+            });
+            rzp.open();
+          } catch (err) {
+            toast(err.message || "Could not launch Razorpay checkout.", "error", 5000);
+            rzpBtn.disabled = false;
+            rzpBtn.textContent = `Pay ${money(info.total)} Online Now`;
+          }
+        };
+      }
+
+      const copyBtn = el.querySelector("#modalCopyUpiBtn");
+      if (copyBtn) {
+        copyBtn.onclick = () => {
+          navigator.clipboard?.writeText(info.upi_id).then(() => toast("UPI ID copied!", "success")).catch(() => {});
+        };
+      }
+
+      const utrForm = el.querySelector("#submitUtrForm");
+      if (utrForm) {
+        utrForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const ref = el.querySelector("#modalUtrInput").value.trim();
+          try {
+            const res = await api(`/api/orders/${encodeURIComponent(info.order_code)}/submit-payment-ref`, "POST", {
+              payment_ref: ref,
+              payment_method: "UPI",
+            });
+            toast(res.message || "Payment reference submitted!", "success", 4500);
+            close();
+            await refreshTrackedOrders();
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        };
+      }
+    },
+  });
 }
 
 function bindControls() {
@@ -1137,6 +1381,11 @@ function bindControls() {
       if (id && navigator.clipboard) {
         navigator.clipboard.writeText(id).then(() => toast("UPI ID copied!", "success")).catch(() => {});
       }
+      return;
+    }
+    const payOrderBtn = e.target.closest("[data-pay-order]");
+    if (payOrderBtn) {
+      openOnlinePaymentModal(payOrderBtn.dataset.payOrder);
       return;
     }
     const modeBtn = e.target.closest("[data-mode]");

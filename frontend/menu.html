@@ -146,6 +146,13 @@
               <span>UPI ID: <strong id="upiIdText"></strong></span>
               <button type="button" class="btn btn-sm" id="copyUpiBtn">Copy</button>
             </div>
+            <div id="cartUpiQrWrap" class="cart-upi-qr" hidden>
+              <img id="cartUpiQrImg" alt="Scan to pay exact cart total via UPI">
+              <small id="cartUpiQrLabel">Scan with GPay / PhonePe / Paytm</small>
+            </div>
+            <div id="cartUpiSetupNote" class="pay-muted-note" hidden>
+              Add your <strong>UPI ID</strong> in <strong>Staff Portal → Settings</strong> to show the live payment QR here.
+            </div>
             <div class="field" style="margin-bottom:0">
               <label for="payRefInput">UPI / Txn Ref ID (optional)</label>
               <input class="input" id="payRefInput" maxlength="64" placeholder="e.g. 435612345678">

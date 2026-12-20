@@ -316,6 +316,9 @@ function orderActionsHtml(order) {
     }
   }
   if (st === "New" || st === "Accepted" || st === "Preparing" || st === "Ready" || st === "Out for Delivery" || st === "Served" || st === "Delivered") {
+    if (order.payment_status !== "Paid" && can("admin", "manager", "waiter")) {
+      btns.push(`<button type="button" class="btn btn-sm" data-order-pay-qr="${esc(order.code)}" title="Show exact-amount UPI Payment QR">QR Pay</button>`);
+    }
     if (order.payment_timing === "before" && order.payment_status !== "Paid" && can("admin", "manager", "waiter")) {
       btns.push(`<button type="button" class="btn btn-sm btn-dark" data-order-verify-pay="${order.id}">Verify Paid</button>`);
     }
@@ -550,6 +553,7 @@ async function loadDispatch() {
         ${o.delivery_otp ? `<div><span class="otp-chip">OTP: ${esc(o.delivery_otp)}</span></div>` : ""}
         ${o.delivery_notes ? `<div style="font-size:12px;color:var(--ink-soft);background:var(--surface-alt);padding:5px 7px;border-radius:6px">Note: ${esc(o.delivery_notes)}</div>` : ""}
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
+          ${o.payment_status !== "Paid" && kind !== "done" ? `<button type="button" class="btn btn-sm" data-order-pay-qr="${esc(o.code)}">QR Pay</button>` : ""}
           ${o.payment_timing === "before" && o.payment_status !== "Paid" && kind !== "done" ? `<button type="button" class="btn btn-sm btn-dark" data-order-verify-pay="${o.id}">Verify Paid</button>` : ""}
           ${kind === "prep" ? `<button type="button" class="btn btn-sm" data-order-dispatch="${o.id}:assign">Pre-assign rider</button>` : ""}
           ${kind === "ready" ? `<button type="button" class="btn btn-sm btn-primary" data-order-dispatch="${o.id}">Assign &amp; Dispatch</button>` : ""}
@@ -836,6 +840,72 @@ function openDeliverModal(orderId) {
       };
     },
   });
+}
+
+function openOrderPaymentQrModal(orderCode) {
+  api(`/api/orders/${encodeURIComponent(orderCode)}/payment-options`)
+    .then((info) => {
+      const qrBlock = info.upi_id
+        ? `
+          <div style="display:grid;place-items:center;padding:12px;background:#fff;border:1px solid var(--line-strong);border-radius:14px;margin:10px 0">
+            <img src="${esc(info.upi_qr_url)}?_=${Date.now()}" alt="UPI QR for ${esc(info.order_code)}" style="width:220px;height:220px">
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--surface-alt);padding:8px 11px;border-radius:10px;font-size:13px">
+            <span>UPI ID: <strong>${esc(info.upi_id)}</strong></span>
+            <button type="button" class="btn btn-sm" id="staffCopyUpi">Copy</button>
+          </div>
+        `
+        : `<div class="empty-state" style="padding:20px"><strong>UPI ID not configured</strong>Go to <b>Settings → Payment Timing Options</b> and enter your Restaurant UPI ID to generate exact-amount payment QR codes.</div>`;
+
+      const order =
+        dash.orders.find((o) => o.code === orderCode) ||
+        [...(dash.dispatch?.preparing || []), ...(dash.dispatch?.ready || []), ...(dash.dispatch?.out_for_delivery || [])].find((o) => o.code === orderCode);
+
+      openModal({
+        title: `Online Payment QR — ${info.order_code}`,
+        bodyHtml: `
+          <div style="display:flex;justify-content:space-between;align-items:center;background:var(--navy);color:#fff;padding:12px 15px;border-radius:12px">
+            <div>
+              <small style="display:block;color:#b7c4d6">${info.order_type === "delivery" ? "Home Delivery" : "Dine-in"} · ${esc(info.order_code)}</small>
+              <span style="font-size:13px;font-weight:700">${esc(info.payment_status)}${info.payment_method ? " · " + esc(info.payment_method) : ""}</span>
+            </div>
+            <strong style="font-size:24px">${money(info.total)}</strong>
+          </div>
+          ${qrBlock}
+          <div class="modal-actions">
+            <button type="button" class="btn" data-modal-close>Close</button>
+            ${
+              order && info.payment_status !== "Paid"
+                ? `<button type="button" class="btn btn-primary" id="staffQrMarkPaid">Verify &amp; Mark Paid</button>`
+                : ""
+            }
+          </div>
+        `,
+        onMount(el, close) {
+          const copyBtn = el.querySelector("#staffCopyUpi");
+          if (copyBtn) {
+            copyBtn.onclick = () => {
+              navigator.clipboard?.writeText(info.upi_id).then(() => toast("UPI ID copied!", "success")).catch(() => {});
+            };
+          }
+          const markBtn = el.querySelector("#staffQrMarkPaid");
+          if (markBtn && order) {
+            markBtn.onclick = async () => {
+              try {
+                await api(`/api/orders/${order.id}/verify-payment`, "POST", { payment_method: "UPI" });
+                toast(`Order ${info.order_code} marked Paid!`, "success");
+                close();
+                await pollCore();
+                if (dash.tab === "dispatch") await loadDispatch();
+              } catch (err) {
+                toast(err.message, "error");
+              }
+            };
+          }
+        },
+      });
+    })
+    .catch((err) => toast(err.message || "Could not load payment QR.", "error"));
 }
 
 function openVerifyPayModal(orderId) {
@@ -2005,6 +2075,9 @@ document.addEventListener("click", async (e) => {
 
     const oVerify = e.target.closest("[data-order-verify-pay]");
     if (oVerify) return openVerifyPayModal(Number(oVerify.dataset.orderVerifyPay));
+
+    const oQrPay = e.target.closest("[data-order-pay-qr]");
+    if (oQrPay) return openOrderPaymentQrModal(oQrPay.dataset.orderPayQr);
 
     const oDisp = e.target.closest("[data-order-dispatch]");
     if (oDisp) {

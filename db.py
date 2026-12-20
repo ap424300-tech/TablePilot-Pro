@@ -221,6 +221,9 @@ def init_db():
                 payment_timing TEXT NOT NULL DEFAULT 'after',
                 payment_method TEXT NOT NULL DEFAULT '',
                 payment_ref TEXT NOT NULL DEFAULT '',
+                payment_gateway TEXT NOT NULL DEFAULT '',
+                gateway_order_id TEXT NOT NULL DEFAULT '',
+                gateway_payment_id TEXT NOT NULL DEFAULT '',
                 delivery_partner_id INTEGER,
                 delivery_partner_name TEXT NOT NULL DEFAULT '',
                 delivery_partner_phone TEXT NOT NULL DEFAULT '',
@@ -374,6 +377,9 @@ def init_db():
         _add_column_if_missing(conn, "orders", "payment_timing", "TEXT NOT NULL DEFAULT 'after'")
         _add_column_if_missing(conn, "orders", "payment_method", "TEXT NOT NULL DEFAULT ''")
         _add_column_if_missing(conn, "orders", "payment_ref", "TEXT NOT NULL DEFAULT ''")
+        _add_column_if_missing(conn, "orders", "payment_gateway", "TEXT NOT NULL DEFAULT ''")
+        _add_column_if_missing(conn, "orders", "gateway_order_id", "TEXT NOT NULL DEFAULT ''")
+        _add_column_if_missing(conn, "orders", "gateway_payment_id", "TEXT NOT NULL DEFAULT ''")
         _add_column_if_missing(conn, "orders", "rejection_reason", "TEXT NOT NULL DEFAULT ''")
         _add_column_if_missing(conn, "orders", "handled_by", "TEXT NOT NULL DEFAULT ''")
         _add_column_if_missing(conn, "orders", "updated_at", "TEXT")

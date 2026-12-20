@@ -167,7 +167,8 @@ Copy `.env.example` to `.env` for local configuration:
 - `GET /api/categories`
 - `GET /api/menu` (`?category=`, `?q=`, `?diet=veg|vegan|gf|spicy`, `?available_only=1`, `?featured=1`)
 - `POST /api/gps/check` (validate guest GPS coordinates against restaurant dine-in geofence or delivery radius)
-- `POST /api/orders` (supports `order_type`: `dine_in` or `delivery`, with server-side GPS Guard enforcement)
+- `POST /api/orders` (supports `order_type`: `dine_in` or `delivery`, `payment_timing`: `before` or `after`, with server-side GPS Guard enforcement)
+- Online Payments: `GET /api/orders/<code>/payment-options`, `GET /api/orders/<code>/upi-qr.svg`, `POST /api/orders/<code>/submit-payment-ref`, `POST /api/payments/razorpay/create-order`, `POST /api/payments/razorpay/verify`, `POST /api/payments/razorpay/webhook`
 - `GET /api/track/<code>`
 - `POST /api/calls`
 - `POST /api/enquiries`

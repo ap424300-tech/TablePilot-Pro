@@ -107,6 +107,7 @@ function renderActive(list) {
           <div class="rider-actions">
             ${o.customer_phone ? `<a class="btn btn-sm" href="tel:${esc(o.customer_phone)}">📞 Call</a>` : ""}
             <a class="btn btn-sm btn-dark" href="${esc(navUrl)}" target="_blank" rel="noopener">🗺 Navigate ↗</a>
+            ${o.payment_status !== "Paid" ? `<button type="button" class="btn btn-sm" data-rider-qr="${esc(o.code)}">QR Pay</button>` : ""}
             <button type="button" class="btn btn-sm btn-primary" data-rider-deliver="${o.id}">✓ Delivered</button>
           </div>
         </article>
@@ -282,6 +283,31 @@ $("#riderStatusSel").onchange = async (e) => {
 };
 
 document.addEventListener("click", (e) => {
+  const qrBtn = e.target.closest("[data-rider-qr]");
+  if (qrBtn) {
+    const code = qrBtn.dataset.riderQr;
+    api(`/api/orders/${encodeURIComponent(code)}/payment-options`)
+      .then((info) => {
+        openModal({
+          title: `Collect UPI Payment — ${info.order_code}`,
+          bodyHtml: info.upi_id
+            ? `
+              <div style="text-align:center;background:var(--navy);color:#fff;padding:10px;border-radius:12px;margin-bottom:10px">
+                <small style="color:#b7c4d6">Amount to collect</small>
+                <div style="font-size:26px;font-weight:850">${money(info.total)}</div>
+              </div>
+              <div style="display:grid;place-items:center;padding:10px;background:#fff;border:1px solid var(--line);border-radius:12px">
+                <img src="${esc(info.upi_qr_url)}?_=${Date.now()}" alt="UPI QR" style="width:220px;height:220px">
+              </div>
+              <p style="text-align:center;font-size:12.5px;color:var(--ink-soft);margin:8px 0 0">UPI ID: <strong>${esc(info.upi_id)}</strong></p>
+              <div class="modal-actions"><button type="button" class="btn btn-primary" data-modal-close>Done</button></div>
+            `
+            : `<div class="empty-state"><strong>UPI ID not configured</strong>Ask an admin to add the restaurant UPI ID in Staff Settings.</div>`,
+        });
+      })
+      .catch((err) => toast(err.message, "error"));
+    return;
+  }
   const dBtn = e.target.closest("[data-rider-deliver]");
   if (dBtn) openDeliverModal(Number(dBtn.dataset.riderDeliver));
 });

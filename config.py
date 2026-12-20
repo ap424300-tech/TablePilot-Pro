@@ -66,6 +66,11 @@ OTP_RESEND_COOLDOWN_SEC = 45
 SMS_API_URL = os.environ.get("SMS_API_URL", "").strip()
 SMS_API_KEY = os.environ.get("SMS_API_KEY", "").strip()
 
+# Optional Razorpay online payment gateway (Cards, UPI, Netbanking, Wallets)
+RAZORPAY_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "").strip()
+RAZORPAY_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "").strip()
+RAZORPAY_WEBHOOK_SECRET = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "").strip()
+
 ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_IMAGE_BYTES = 3 * 1024 * 1024  # 3 MB
 

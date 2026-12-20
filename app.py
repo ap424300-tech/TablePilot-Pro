@@ -1,9 +1,13 @@
+import base64
 import csv
+import hashlib
+import hmac
 import io
 import json
 import os
 import re
 import secrets
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
@@ -46,6 +50,9 @@ from config import (
     PAYMENT_METHODS,
     PAYMENT_TIMINGS,
     PORT,
+    RAZORPAY_KEY_ID,
+    RAZORPAY_KEY_SECRET,
+    RAZORPAY_WEBHOOK_SECRET,
     RIDER_STATUSES,
     SECURE_COOKIES,
     SESSION_COOKIE_NAME,
@@ -272,8 +279,61 @@ def _send_whatsapp_order_notice(order_code, table_num, total, currency="₹", or
         app.logger.warning("WhatsApp notification was not sent: %s", exc)
 
 
+def _razorpay_configured():
+    return bool(RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET)
+
+
+def _build_upi_uri(upi_id, payee_name, amount, order_code):
+    pa = clean_text(upi_id, 100)
+    if not pa:
+        return ""
+    pn = clean_text(payee_name, 50) or "Restaurant"
+    params = {
+        "pa": pa,
+        "pn": pn,
+        "am": f"{max(0, float(amount)):.2f}",
+        "cu": "INR",
+        "tn": f"Order {order_code}",
+    }
+    return f"upi://pay?{urlencode(params)}"
+
+
+def _razorpay_api_request(method, path, payload=None):
+    auth_raw = f"{RAZORPAY_KEY_ID}:{RAZORPAY_KEY_SECRET}".encode("utf-8")
+    auth_hdr = "Basic " + base64.b64encode(auth_raw).decode("ascii")
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(
+        f"https://api.razorpay.com{path}",
+        data=body,
+        headers={
+            "Authorization": auth_hdr,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method=method,
+    )
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _verify_razorpay_signature(rzp_order_id, rzp_payment_id, signature):
+    if not (RAZORPAY_KEY_SECRET and rzp_order_id and rzp_payment_id and signature):
+        return False
+    msg = f"{rzp_order_id}|{rzp_payment_id}".encode("utf-8")
+    expected = hmac.new(RAZORPAY_KEY_SECRET.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+    return secrets.compare_digest(expected.encode("utf-8"), str(signature).encode("utf-8"))
+
+
+def _verify_razorpay_webhook(raw_bytes, signature):
+    if not (RAZORPAY_WEBHOOK_SECRET and signature):
+        return False
+    expected = hmac.new(RAZORPAY_WEBHOOK_SECRET.encode("utf-8"), raw_bytes, hashlib.sha256).hexdigest()
+    return secrets.compare_digest(expected.encode("utf-8"), str(signature).encode("utf-8"))
+
+
 def _public_settings_payload(settings):
     gps_cfg = get_gps_config(settings)
+    upi_id = clean_text(settings.get("upi_id"), 100)
     return {
         "restaurant_name": settings.get("restaurant_name", "Kesari Cafe"),
         "tagline": settings.get("tagline", ""),
@@ -296,7 +356,10 @@ def _public_settings_payload(settings):
         "delivery_max_km": gps_cfg["delivery_max_km"],
         "allow_pay_before": settings.get("allow_pay_before", "1") == "1",
         "allow_pay_after": settings.get("allow_pay_after", "1") == "1",
-        "upi_id": settings.get("upi_id", ""),
+        "upi_id": upi_id,
+        "upi_qr_enabled": bool(upi_id),
+        "razorpay_enabled": _razorpay_configured(),
+        "razorpay_key_id": RAZORPAY_KEY_ID if _razorpay_configured() else "",
         "gps_guard_enabled": gps_cfg["enabled"],
         "gps_guard_configured": gps_cfg["configured"],
         "gps_guard_require_dine_in": gps_cfg["require_dine_in"],
@@ -708,7 +771,8 @@ def track_order(code):
                o.delivery_notes, o.dispatched_at, o.delivered_at,
                dp.last_lat AS rider_lat, dp.last_lng AS rider_lng, dp.last_seen_at AS rider_last_seen_at,
                dp.vehicle_type AS rider_vehicle_type, dp.vehicle_no AS rider_vehicle_no,
-               o.payment_status, o.payment_timing, o.payment_method, o.payment_ref, o.rejection_reason,
+               o.payment_status, o.payment_timing, o.payment_method, o.payment_ref,
+               o.payment_gateway, o.gateway_payment_id, o.rejection_reason,
                o.created, o.updated_at, o.accepted_at, o.ready_at, o.completed_at
         FROM orders o
         LEFT JOIN delivery_partners dp ON dp.id = o.delivery_partner_id
@@ -1253,6 +1317,8 @@ def export_orders_csv():
             "Payment Timing",
             "Payment Method",
             "Payment Ref",
+            "Payment Gateway",
+            "Gateway Payment ID",
             "Notes",
             "Rejection Reason",
             "Handled By",
@@ -1287,6 +1353,8 @@ def export_orders_csv():
                 "Pay Before" if o.get("payment_timing") == "before" else "Pay After",
                 csv_safe(o["payment_method"]),
                 csv_safe(o.get("payment_ref", "")),
+                csv_safe(o.get("payment_gateway", "")),
+                csv_safe(o.get("gateway_payment_id", "")),
                 csv_safe(o["notes"]),
                 csv_safe(o["rejection_reason"]),
                 csv_safe(o["handled_by"]),
@@ -2012,6 +2080,299 @@ def kitchen_state():
             "completed_count": int(prep_row["completed_cnt"] or 0) if prep_row else 0,
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# Online Payment Endpoints (UPI QR + Razorpay Checkout)
+# ---------------------------------------------------------------------------
+@app.get("/api/orders/<code>/payment-options")
+def order_payment_options(code):
+    norm_code = clean_text(code, 24).upper()
+    if not ORDER_CODE_RE.match(norm_code):
+        return jsonify(error="Invalid order code format."), 400
+    order = query_one("SELECT * FROM orders WHERE code = ?", (norm_code,))
+    if not order:
+        return jsonify(error="Order not found."), 404
+    settings = get_settings()
+    upi_id = clean_text(settings.get("upi_id"), 100)
+    rest_name = settings.get("restaurant_name", "Kesari Cafe")
+    upi_uri = _build_upi_uri(upi_id, rest_name, order["total"], order["code"]) if upi_id else ""
+    return jsonify(
+        order_code=order["code"],
+        order_type=order.get("order_type") or "dine_in",
+        status=order["status"],
+        total=order["total"],
+        currency_symbol=settings.get("currency_symbol", "₹"),
+        restaurant_name=rest_name,
+        payment_status=order["payment_status"],
+        payment_timing=order.get("payment_timing") or "after",
+        payment_method=order.get("payment_method") or "",
+        payment_ref=order.get("payment_ref") or "",
+        payment_gateway=order.get("payment_gateway") or "",
+        gateway_payment_id=order.get("gateway_payment_id") or "",
+        upi_id=upi_id,
+        upi_uri=upi_uri,
+        upi_qr_url=f"/api/orders/{order['code']}/upi-qr.svg" if upi_uri else "",
+        razorpay_enabled=_razorpay_configured(),
+        razorpay_key_id=RAZORPAY_KEY_ID if _razorpay_configured() else "",
+    )
+
+
+@app.get("/api/payments/upi-qr.svg")
+def preview_upi_qr_svg():
+    """Live exact-amount UPI QR SVG for the customer cart / checkout preview."""
+    settings = get_settings()
+    upi_id = clean_text(settings.get("upi_id"), 100)
+    if not upi_id:
+        return jsonify(error="Restaurant UPI ID is not configured in Settings."), 400
+    amount = to_float(request.args.get("amount"), 0.0)
+    if amount is None or amount < 1 or amount > 1000000:
+        return jsonify(error="Amount must be between 1 and 1000000."), 400
+    note = clean_text(request.args.get("note"), 40) or "TablePilot Order"
+    upi_uri = _build_upi_uri(upi_id, settings.get("restaurant_name", "Kesari Cafe"), amount, note)
+    try:
+        svg = qr_svg(upi_uri, box_size=6, quiet=4, title=f"UPI Payment QR ({settings.get('currency_symbol', '₹')}{int(round(amount))})")
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    return Response(svg, mimetype="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/orders/<code>/upi-qr.svg")
+def order_upi_qr_svg(code):
+    norm_code = clean_text(code, 24).upper()
+    if not ORDER_CODE_RE.match(norm_code):
+        return jsonify(error="Invalid order code format."), 400
+    order = query_one("SELECT * FROM orders WHERE code = ?", (norm_code,))
+    if not order:
+        return jsonify(error="Order not found."), 404
+    if order["status"] in ("Rejected", "Cancelled"):
+        return jsonify(error="Order is cancelled or rejected."), 400
+    settings = get_settings()
+    upi_id = clean_text(settings.get("upi_id"), 100)
+    if not upi_id:
+        return jsonify(error="Restaurant UPI ID is not configured in Settings."), 400
+    upi_uri = _build_upi_uri(upi_id, settings.get("restaurant_name", "Kesari Cafe"), order["total"], order["code"])
+    try:
+        svg = qr_svg(upi_uri, box_size=6, quiet=4, title=f"UPI Payment QR for {order['code']}")
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    return Response(svg, mimetype="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/orders/<code>/submit-payment-ref")
+def submit_order_payment_ref(code):
+    ip_key = f"payref:{client_ip()}"
+    if public_limiter.is_limited(ip_key, 20, 300):
+        return jsonify(error="Too many payment submissions. Please wait a moment."), 429
+    public_limiter.record(ip_key, 300)
+
+    norm_code = clean_text(code, 24).upper()
+    if not ORDER_CODE_RE.match(norm_code):
+        return jsonify(error="Invalid order code format."), 400
+    order = query_one("SELECT * FROM orders WHERE code = ?", (norm_code,))
+    if not order:
+        return jsonify(error="Order not found."), 404
+    if order["status"] in ("Rejected", "Cancelled"):
+        return jsonify(error="Cannot submit payment for a cancelled or rejected order."), 400
+    if order["payment_status"] == "Paid":
+        return jsonify(ok=True, already_paid=True, message="This order is already marked Paid.")
+
+    data = json_body()
+    ref = clean_text(data.get("payment_ref"), 64)
+    method = clean_text(data.get("payment_method"), 24) or "UPI"
+    if method not in PAYMENT_METHODS:
+        method = "UPI"
+    if len(ref) < 4:
+        return jsonify(error="Please enter a valid UPI / transaction reference ID (min 4 characters)."), 400
+
+    execute(
+        """
+        UPDATE orders
+        SET payment_timing = 'before', payment_status = 'Pending',
+            payment_method = ?, payment_ref = ?, payment_gateway = 'upi_qr',
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (method, ref, now_iso(), order["id"]),
+    )
+    log_audit(
+        "payment_ref_submitted",
+        "orders",
+        order["code"],
+        f"Guest submitted {method} ref={ref}",
+        actor={"display_name": order.get("customer_name") or "Guest", "role": "guest"},
+    )
+    return jsonify(
+        ok=True,
+        order_code=order["code"],
+        payment_status="Pending",
+        payment_method=method,
+        payment_ref=ref,
+        message="Payment reference submitted! Our staff will verify and confirm shortly.",
+    )
+
+
+@app.post("/api/payments/razorpay/create-order")
+def razorpay_create_order():
+    ip_key = f"rzp:{client_ip()}"
+    if public_limiter.is_limited(ip_key, 20, 300):
+        return jsonify(error="Too many payment requests. Please wait a moment."), 429
+    public_limiter.record(ip_key, 300)
+
+    if not _razorpay_configured():
+        return jsonify(
+            error="Online card/gateway checkout (Razorpay) is not configured yet. Please pay via UPI QR or configure RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in .env."
+        ), 503
+
+    data = json_body()
+    norm_code = clean_text(data.get("order_code"), 24).upper()
+    if not ORDER_CODE_RE.match(norm_code):
+        return jsonify(error="Invalid order code."), 400
+    order = query_one("SELECT * FROM orders WHERE code = ?", (norm_code,))
+    if not order:
+        return jsonify(error="Order not found."), 404
+    if order["status"] in ("Rejected", "Cancelled"):
+        return jsonify(error="Order is cancelled or rejected."), 400
+    if order["payment_status"] == "Paid":
+        return jsonify(error="This order is already paid."), 409
+
+    amount_paise = int(round(order["total"] * 100))
+    if amount_paise < 100:
+        return jsonify(error="Order amount must be at least ₹1 for online payment."), 400
+
+    try:
+        rzp_order = _razorpay_api_request(
+            "POST",
+            "/v1/orders",
+            {
+                "amount": amount_paise,
+                "currency": "INR",
+                "receipt": order["code"],
+                "notes": {
+                    "tablepilot_order": order["code"],
+                    "order_type": order.get("order_type") or "dine_in",
+                },
+            },
+        )
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="ignore")[:300]
+        app.logger.warning("Razorpay order creation failed: %s %s", exc.code, err_body)
+        return jsonify(error="Could not start online payment with Razorpay. Please try UPI QR."), 502
+    except Exception as exc:
+        app.logger.warning("Razorpay connection error: %s", exc)
+        return jsonify(error="Could not reach Razorpay payment gateway."), 502
+
+    rzp_order_id = rzp_order.get("id", "")
+    execute(
+        """
+        UPDATE orders
+        SET payment_timing = 'before', payment_gateway = 'razorpay',
+            gateway_order_id = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (rzp_order_id, now_iso(), order["id"]),
+    )
+    settings = get_settings()
+    return jsonify(
+        key_id=RAZORPAY_KEY_ID,
+        razorpay_order_id=rzp_order_id,
+        amount=amount_paise,
+        currency="INR",
+        order_code=order["code"],
+        restaurant_name=settings.get("restaurant_name", "Kesari Cafe"),
+        customer_name=order.get("customer_name") or "",
+        customer_phone=order.get("customer_phone") or "",
+    )
+
+
+@app.post("/api/payments/razorpay/verify")
+def razorpay_verify_payment():
+    data = json_body()
+    norm_code = clean_text(data.get("order_code"), 24).upper()
+    rzp_order_id = clean_text(data.get("razorpay_order_id"), 80)
+    rzp_payment_id = clean_text(data.get("razorpay_payment_id"), 80)
+    signature = clean_text(data.get("razorpay_signature"), 200)
+
+    if not ORDER_CODE_RE.match(norm_code) or not (rzp_order_id and rzp_payment_id and signature):
+        return jsonify(error="Missing payment verification details."), 400
+    if not _razorpay_configured():
+        return jsonify(error="Razorpay is not configured on the server."), 503
+
+    order = query_one("SELECT * FROM orders WHERE code = ?", (norm_code,))
+    if not order:
+        return jsonify(error="Order not found."), 404
+    if order.get("gateway_order_id") and order["gateway_order_id"] != rzp_order_id:
+        return jsonify(error="Payment order ID mismatch."), 400
+    if not _verify_razorpay_signature(rzp_order_id, rzp_payment_id, signature):
+        log_audit(
+            "payment_verify_failed",
+            "orders",
+            order["code"],
+            f"Invalid Razorpay signature for {rzp_payment_id}",
+            actor={"display_name": order.get("customer_name") or "Guest", "role": "guest"},
+        )
+        return jsonify(error="Payment signature verification failed."), 400
+
+    execute(
+        """
+        UPDATE orders
+        SET payment_status = 'Paid', payment_timing = 'before',
+            payment_gateway = 'razorpay', payment_method = 'UPI',
+            gateway_order_id = ?, gateway_payment_id = ?, payment_ref = ?,
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (rzp_order_id, rzp_payment_id, rzp_payment_id, now_iso(), order["id"]),
+    )
+    log_audit(
+        "order_online_paid",
+        "orders",
+        order["code"],
+        f"Razorpay payment verified ({rzp_payment_id})",
+        actor={"display_name": order.get("customer_name") or "Guest", "role": "guest"},
+    )
+    return jsonify(ok=True, order_code=order["code"], payment_status="Paid", payment_id=rzp_payment_id)
+
+
+@app.post("/api/payments/razorpay/webhook")
+def razorpay_webhook():
+    raw_body = request.get_data(cache=True) or b""
+    sig = request.headers.get("X-Razorpay-Signature", "")
+    if not _verify_razorpay_webhook(raw_body, sig):
+        return jsonify(error="Invalid webhook signature."), 401
+    try:
+        event = json.loads(raw_body.decode("utf-8"))
+    except ValueError:
+        return jsonify(error="Invalid JSON payload."), 400
+
+    ev_type = event.get("event", "")
+    if ev_type in ("payment.captured", "order.paid"):
+        pay_entity = (((event.get("payload") or {}).get("payment") or {}).get("entity")) or {}
+        rzp_order_id = pay_entity.get("order_id") or ""
+        rzp_payment_id = pay_entity.get("id") or ""
+        method = str(pay_entity.get("method") or "UPI").upper()
+        method_norm = "Card" if method == "CARD" else "UPI" if method == "UPI" else "Other"
+        if rzp_order_id:
+            order = query_one("SELECT id, code, payment_status FROM orders WHERE gateway_order_id = ?", (rzp_order_id,))
+            if order and order["payment_status"] != "Paid":
+                execute(
+                    """
+                    UPDATE orders
+                    SET payment_status = 'Paid', payment_timing = 'before',
+                        payment_gateway = 'razorpay', payment_method = ?,
+                        gateway_payment_id = ?, payment_ref = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (method_norm, rzp_payment_id, rzp_payment_id, now_iso(), order["id"]),
+                )
+                log_audit(
+                    "order_online_paid",
+                    "orders",
+                    order["code"],
+                    f"Razorpay webhook {ev_type} ({rzp_payment_id})",
+                    actor={"display_name": "Razorpay", "role": "system"},
+                )
+    return jsonify(ok=True)
 
 
 # ---------------------------------------------------------------------------
