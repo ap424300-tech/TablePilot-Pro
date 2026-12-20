@@ -44,6 +44,7 @@ from config import (
     OTP_RESEND_COOLDOWN_SEC,
     OTP_TTL_MINUTES,
     PAYMENT_METHODS,
+    PAYMENT_TIMINGS,
     PORT,
     RIDER_STATUSES,
     SECURE_COOKIES,
@@ -293,6 +294,9 @@ def _public_settings_payload(settings):
         "delivery_min_order": max(0, to_int(settings.get("delivery_min_order"), 150) or 0),
         "delivery_eta_min": max(10, to_int(settings.get("delivery_eta_min"), 35) or 35),
         "delivery_max_km": gps_cfg["delivery_max_km"],
+        "allow_pay_before": settings.get("allow_pay_before", "1") == "1",
+        "allow_pay_after": settings.get("allow_pay_after", "1") == "1",
+        "upi_id": settings.get("upi_id", ""),
         "gps_guard_enabled": gps_cfg["enabled"],
         "gps_guard_configured": gps_cfg["configured"],
         "gps_guard_require_dine_in": gps_cfg["require_dine_in"],
@@ -577,6 +581,29 @@ def create_order():
     totals = calc_totals(subtotal, settings, order_type=order_type)
     estimated_prep_min = estimate_order_prep_min([p[5] for p in picked])
 
+    # Payment timing: before (prepaid / pay now) or after (pay after meal / on delivery)
+    allow_before = settings.get("allow_pay_before", "1") == "1"
+    allow_after = settings.get("allow_pay_after", "1") == "1"
+    payment_timing = clean_text(data.get("payment_timing"), 16).lower() or ("after" if allow_after else "before")
+    if payment_timing not in PAYMENT_TIMINGS:
+        return jsonify(error="Invalid payment timing. Choose 'before' or 'after'."), 400
+    if payment_timing == "before" and not allow_before:
+        return jsonify(error="Pay Before ordering is currently disabled."), 400
+    if payment_timing == "after" and not allow_after:
+        return jsonify(error="Pay After ordering is currently disabled."), 400
+
+    payment_method = clean_text(data.get("payment_method"), 24)
+    if payment_method and payment_method not in PAYMENT_METHODS:
+        return jsonify(error="Invalid payment method."), 400
+    payment_ref = clean_text(data.get("payment_ref"), 64)
+    if payment_timing == "before":
+        payment_status = "Pending"
+        if not payment_method:
+            payment_method = "UPI"
+    else:
+        payment_status = "Unpaid"
+        payment_ref = ""
+
     prefix = re.sub(r"[^A-Z0-9]", "", (settings.get("order_prefix") or "TP").upper())[:4] or "TP"
     code = f"{prefix}-{secrets.token_hex(4).upper()}"
     notes = clean_text(data.get("notes"), 240)
@@ -591,8 +618,8 @@ def create_order():
             gps_lat, gps_lng, gps_accuracy, gps_distance_m, gps_verified,
             notes, status,
             subtotal, tax_rate, tax_amount, service_charge, discount_amount, delivery_fee, total,
-            estimated_prep_min, payment_status, created, updated_at
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?, 'New', ?,?,?,?, 0, ?, ?, ?, 'Unpaid', ?, ?)
+            estimated_prep_min, payment_status, payment_timing, payment_method, payment_ref, created, updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?, 'New', ?,?,?,?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             code,
@@ -615,6 +642,10 @@ def create_order():
             totals["delivery_fee"],
             totals["total"],
             estimated_prep_min,
+            payment_status,
+            payment_timing,
+            payment_method,
+            payment_ref,
             ts,
             ts,
         ),
@@ -651,6 +682,10 @@ def create_order():
         gps_distance_m=gps_res["distance_m"],
         estimated_prep_min=estimated_prep_min,
         expected_ready_at=expected_ready_at,
+        payment_timing=payment_timing,
+        payment_status=payment_status,
+        payment_method=payment_method,
+        payment_ref=payment_ref,
         **totals,
         created=ts,
     ), 201
@@ -673,7 +708,7 @@ def track_order(code):
                o.delivery_notes, o.dispatched_at, o.delivered_at,
                dp.last_lat AS rider_lat, dp.last_lng AS rider_lng, dp.last_seen_at AS rider_last_seen_at,
                dp.vehicle_type AS rider_vehicle_type, dp.vehicle_no AS rider_vehicle_no,
-               o.payment_status, o.payment_method, o.rejection_reason,
+               o.payment_status, o.payment_timing, o.payment_method, o.payment_ref, o.rejection_reason,
                o.created, o.updated_at, o.accepted_at, o.ready_at, o.completed_at
         FROM orders o
         LEFT JOIN delivery_partners dp ON dp.id = o.delivery_partner_id
@@ -1215,7 +1250,9 @@ def export_orders_csv():
             "GPS Verified",
             "GPS Distance (m)",
             "Payment Status",
+            "Payment Timing",
             "Payment Method",
+            "Payment Ref",
             "Notes",
             "Rejection Reason",
             "Handled By",
@@ -1247,7 +1284,9 @@ def export_orders_csv():
                 "Yes" if o.get("gps_verified") else "No",
                 o.get("gps_distance_m") if o.get("gps_distance_m") is not None else "",
                 csv_safe(o["payment_status"]),
+                "Pay Before" if o.get("payment_timing") == "before" else "Pay After",
                 csv_safe(o["payment_method"]),
+                csv_safe(o.get("payment_ref", "")),
                 csv_safe(o["notes"]),
                 csv_safe(o["rejection_reason"]),
                 csv_safe(o["handled_by"]),
@@ -1421,6 +1460,41 @@ def update_order(order_id):
         "orders",
         order["code"],
         f"{current_status} -> {new_status}" + (f" ({reason})" if reason else ""),
+    )
+    updated = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
+    attach_order_items([updated])
+    return jsonify(updated)
+
+
+@app.post("/api/orders/<int:order_id>/verify-payment")
+@require_roles("admin", "manager", "waiter")
+def verify_order_payment(order_id):
+    """Mark an active order's payment as Paid (e.g. Pay Before UPI verified) without closing the kitchen ticket."""
+    order = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
+    if not order:
+        return jsonify(error="Order not found."), 404
+    if order["status"] in ("Rejected", "Cancelled"):
+        return jsonify(error="Cannot mark a rejected or cancelled order as paid."), 400
+    data = json_body()
+    payment_method = clean_text(data.get("payment_method"), 24) or order.get("payment_method") or "UPI"
+    if payment_method not in PAYMENT_METHODS:
+        return jsonify(error="Invalid payment method."), 400
+    payment_ref = clean_text(data.get("payment_ref"), 64) if "payment_ref" in data else (order.get("payment_ref") or "")
+    ts = now_iso()
+    execute(
+        """
+        UPDATE orders
+        SET payment_status = 'Paid', payment_method = ?, payment_ref = ?,
+            handled_by = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (payment_method, payment_ref, g.staff["display_name"], ts, order_id),
+    )
+    log_audit(
+        "order_payment_verified",
+        "orders",
+        order["code"],
+        f"Verified {order.get('payment_timing', 'before')} payment ({payment_method}" + (f" ref={payment_ref}" if payment_ref else "") + ")",
     )
     updated = query_one("SELECT * FROM orders WHERE id = ?", (order_id,))
     attach_order_items([updated])
@@ -2679,6 +2753,8 @@ def admin_update_settings():
             "require_admin_otp",
             "delivery_enabled",
             "require_delivery_otp",
+            "allow_pay_before",
+            "allow_pay_after",
             "gps_guard_enabled",
             "gps_guard_require_dine_in",
             "gps_guard_require_delivery",
@@ -2735,6 +2811,17 @@ def admin_update_settings():
             (key, val, ts),
         )
         changed.append(key)
+    if "allow_pay_before" in data or "allow_pay_after" in data:
+        cur_settings = get_settings()
+        next_before = (
+            "1" if str(data.get("allow_pay_before", cur_settings.get("allow_pay_before", "1"))).lower() in ("1", "true", "yes") else "0"
+        )
+        next_after = (
+            "1" if str(data.get("allow_pay_after", cur_settings.get("allow_pay_after", "1"))).lower() in ("1", "true", "yes") else "0"
+        )
+        if next_before == "0" and next_after == "0":
+            conn.rollback()
+            return jsonify(error="At least one payment option (Pay Before or Pay After) must stay enabled."), 400
     conn.commit()
     if changed:
         log_audit("settings_update", "settings", "", ", ".join(changed))

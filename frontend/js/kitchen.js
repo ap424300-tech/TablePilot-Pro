@@ -292,6 +292,13 @@ function renderTickets() {
               <div class="kds-t-sub">
                 <span class="kds-badge ${stCls}">${esc(o.status)}</span>
                 ${isDel ? `<span class="kds-badge delivery">🛵 Delivery</span>` : ""}
+                ${
+                  o.payment_status === "Paid"
+                    ? `<span class="kds-badge gps">PAID ✓</span>`
+                    : o.payment_timing === "before"
+                      ? `<span class="kds-badge preparing">PAY BEFORE</span>`
+                      : `<span class="kds-badge new">PAY AFTER</span>`
+                }
                 ${o.gps_verified ? `<span class="kds-badge gps">GPS ✓</span>` : ""}
                 <span>${esc(o.code)}</span>
                 ${o.customer_name ? `<span>· ${esc(o.customer_name)}</span>` : ""}

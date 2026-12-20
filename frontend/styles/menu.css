@@ -348,6 +348,97 @@
   color: var(--success);
 }
 
+/* Pay Before / Pay After selector */
+.pay-timing-box {
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 11px;
+  margin: 8px 0 12px;
+}
+
+.pay-timing-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  margin-bottom: 7px;
+}
+
+.pay-timing-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.pay-timing-btn {
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 8px 9px;
+  text-align: center;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.pay-timing-btn strong {
+  display: block;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.pay-timing-btn small {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-top: 1px;
+}
+
+.pay-timing-btn.active {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.pay-timing-btn.active strong {
+  color: var(--brand-hover);
+}
+
+.upi-info-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--surface);
+  border: 1px dashed var(--brand);
+  border-radius: 8px;
+  padding: 6px 9px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.pay-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.pay-pill.paid {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.pay-pill.pending {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.pay-pill.after {
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+}
+
 .timeline {
   display: grid;
   grid-template-columns: repeat(5, 1fr);

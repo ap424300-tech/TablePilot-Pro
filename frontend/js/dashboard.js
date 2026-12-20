@@ -315,7 +315,22 @@ function orderActionsHtml(order) {
       btns.push(`<button type="button" class="btn btn-sm btn-danger" data-order-reject="${order.id}:Cancelled">Cancel</button>`);
     }
   }
+  if (st === "New" || st === "Accepted" || st === "Preparing" || st === "Ready" || st === "Out for Delivery" || st === "Served" || st === "Delivered") {
+    if (order.payment_timing === "before" && order.payment_status !== "Paid" && can("admin", "manager", "waiter")) {
+      btns.push(`<button type="button" class="btn btn-sm btn-dark" data-order-verify-pay="${order.id}">Verify Paid</button>`);
+    }
+  }
   return btns.join("");
+}
+
+function payTimingBadgeHtml(o) {
+  if (o.payment_status === "Paid") {
+    return `<span class="status-pill st-Available" style="font-size:10px;padding:1px 6px">Paid${o.payment_method ? " · " + esc(o.payment_method) : ""}</span>`;
+  }
+  if (o.payment_timing === "before") {
+    return `<span class="status-pill st-Preparing" style="font-size:10px;padding:1px 6px">Pay Before · Pending</span>`;
+  }
+  return `<span class="status-pill st-Paid" style="font-size:10px;padding:1px 6px">Pay After</span>`;
 }
 
 function fmtDist(m) {
@@ -407,8 +422,9 @@ function renderKanban(orders) {
                 ${o.notes ? `<div class="ticket-note">Note: ${esc(o.notes)}</div>` : ""}
                 <div class="ticket-total">
                   <span>${money(o.total)}${isDel && o.delivery_fee ? ` <small style="font-weight:500;color:var(--ink-muted)">(incl. ${money(o.delivery_fee)} del.)</small>` : ""}</span>
-                  <small style="font-weight:600;color:var(--ink-muted)">${esc(o.payment_status)}</small>
+                  ${payTimingBadgeHtml(o)}
                 </div>
+                ${o.payment_ref ? `<div style="font-size:11px;color:var(--ink-soft);margin:-4px 0 6px">Ref: <strong>${esc(o.payment_ref)}</strong></div>` : ""}
                 <div class="ticket-actions">${orderActionsHtml(o)}</div>
               </article>
             `;
@@ -521,8 +537,10 @@ async function loadDispatch() {
           📍 ${esc(o.delivery_address || "—")}${o.delivery_landmark ? ` (${esc(o.delivery_landmark)})` : ""}
           ${custMap ? ` · <a href="${esc(custMap)}" target="_blank" rel="noopener" style="color:var(--info);font-weight:700">Map ↗</a>` : ""}
         </div>
-        <div style="font-size:12px;color:var(--ink-muted)">
-          ${(o.items || []).map((i) => `${i.qty}× ${esc(i.item_name)}`).join(", ")} · <strong>${money(o.total)}</strong> (${esc(o.payment_status)})
+        <div style="font-size:12px;color:var(--ink-muted);display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <span>${(o.items || []).map((i) => `${i.qty}× ${esc(i.item_name)}`).join(", ")} · <strong>${money(o.total)}</strong></span>
+          ${payTimingBadgeHtml(o)}
+          ${o.payment_ref ? `<span>Ref: <strong>${esc(o.payment_ref)}</strong></span>` : ""}
         </div>
         ${
           o.delivery_partner_name
@@ -532,6 +550,7 @@ async function loadDispatch() {
         ${o.delivery_otp ? `<div><span class="otp-chip">OTP: ${esc(o.delivery_otp)}</span></div>` : ""}
         ${o.delivery_notes ? `<div style="font-size:12px;color:var(--ink-soft);background:var(--surface-alt);padding:5px 7px;border-radius:6px">Note: ${esc(o.delivery_notes)}</div>` : ""}
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
+          ${o.payment_timing === "before" && o.payment_status !== "Paid" && kind !== "done" ? `<button type="button" class="btn btn-sm btn-dark" data-order-verify-pay="${o.id}">Verify Paid</button>` : ""}
           ${kind === "prep" ? `<button type="button" class="btn btn-sm" data-order-dispatch="${o.id}:assign">Pre-assign rider</button>` : ""}
           ${kind === "ready" ? `<button type="button" class="btn btn-sm btn-primary" data-order-dispatch="${o.id}">Assign &amp; Dispatch</button>` : ""}
           ${
@@ -763,18 +782,23 @@ async function openDispatchModal(orderId, assignOnly = false) {
 
 function openDeliverModal(orderId) {
   const requireOtp = Boolean(dash.dispatch && dash.dispatch.require_delivery_otp);
+  const order =
+    dash.orders.find((o) => o.id === orderId) ||
+    [...(dash.dispatch?.out_for_delivery || []), ...(dash.dispatch?.ready || [])].find((o) => o.id === orderId);
+  const alreadyPaid = Boolean(order && order.payment_status === "Paid");
   openModal({
     title: "Confirm order delivered",
     bodyHtml: `
       <form id="deliverForm">
+        ${alreadyPaid ? `<div style="background:var(--success-soft);color:var(--success);padding:8px 10px;border-radius:8px;font-size:12.5px;font-weight:700;margin-bottom:10px">✓ Already Paid${order.payment_method ? " (" + esc(order.payment_method) + ")" : ""} — no cash collection needed.</div>` : ""}
         <div class="field">
           <label for="delOtp">Customer 4-digit handover OTP ${requireOtp ? "*" : "(optional)"}</label>
           <input class="input" id="delOtp" name="otp" inputmode="numeric" maxlength="4" placeholder="e.g. 4829" ${requireOtp ? "required" : ""}>
         </div>
         <div class="check-row">
-          <label class="check-label"><input type="checkbox" name="mark_paid" id="delMarkPaid" checked> Collect payment &amp; mark Paid</label>
+          <label class="check-label"><input type="checkbox" name="mark_paid" id="delMarkPaid" ${alreadyPaid ? "" : "checked"}> ${alreadyPaid ? "Close order as Paid" : "Collect payment &amp; mark Paid"}</label>
         </div>
-        <div class="field" id="delPayWrap">
+        <div class="field" id="delPayWrap" ${alreadyPaid ? "hidden" : ""}>
           <label for="delPayMethod">Payment method</label>
           <select class="select" id="delPayMethod" name="payment_method">
             <option value="UPI">UPI</option>
@@ -791,7 +815,7 @@ function openDeliverModal(orderId) {
     `,
     onMount(el, close) {
       el.querySelector("#delMarkPaid").onchange = (e) => {
-        el.querySelector("#delPayWrap").hidden = !e.target.checked;
+        el.querySelector("#delPayWrap").hidden = !e.target.checked || alreadyPaid;
       };
       el.querySelector("#deliverForm").onsubmit = async (e) => {
         e.preventDefault();
@@ -800,9 +824,55 @@ function openDeliverModal(orderId) {
           const res = await api(`/api/orders/${orderId}/deliver`, "POST", {
             otp: f.otp.value.trim(),
             mark_paid: f.mark_paid.checked,
-            payment_method: f.payment_method.value,
+            payment_method: alreadyPaid ? (order.payment_method || "UPI") : f.payment_method.value,
           });
           toast(`Order ${res.code} marked ${res.status}!`, "success");
+          close();
+          await pollCore();
+          if (dash.tab === "dispatch") await loadDispatch();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    },
+  });
+}
+
+function openVerifyPayModal(orderId) {
+  const order =
+    dash.orders.find((o) => o.id === orderId) ||
+    [...(dash.dispatch?.preparing || []), ...(dash.dispatch?.ready || []), ...(dash.dispatch?.out_for_delivery || [])].find((o) => o.id === orderId);
+  openModal({
+    title: `Verify Pay Before — ${order ? order.code : "#" + orderId}`,
+    bodyHtml: `
+      <form id="verifyPayForm">
+        ${order ? `<p style="margin:0 0 12px;font-size:13.5px;color:var(--ink-soft)">Confirm receipt of <strong>${money(order.total)}</strong>. Order stays active in the kitchen queue.</p>` : ""}
+        <div class="field">
+          <label for="vpMethod">Payment method</label>
+          <select class="select" id="vpMethod" name="payment_method">
+            ${["UPI", "Card", "Cash", "Other"].map((m) => `<option value="${m}" ${(order && order.payment_method === m) ? "selected" : ""}>${m}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field">
+          <label for="vpRef">Transaction / UTR Reference (optional)</label>
+          <input class="input" id="vpRef" name="payment_ref" maxlength="64" value="${esc(order ? order.payment_ref || "" : "")}" placeholder="e.g. 435612345678">
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-modal-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Mark Payment Verified</button>
+        </div>
+      </form>
+    `,
+    onMount(el, close) {
+      el.querySelector("#verifyPayForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const f = e.target;
+        try {
+          await api(`/api/orders/${orderId}/verify-payment`, "POST", {
+            payment_method: f.payment_method.value,
+            payment_ref: f.payment_ref.value.trim(),
+          });
+          toast("Payment verified & marked Paid!", "success");
           close();
           await pollCore();
           if (dash.tab === "dispatch") await loadDispatch();
@@ -1339,7 +1409,7 @@ async function loadHistory() {
             <td><strong>${money(o.total)}</strong>${isDel && o.delivery_fee ? `<div style="font-size:11px;color:var(--ink-muted)">+${money(o.delivery_fee)} fee</div>` : ""}</td>
             <td>${o.gps_verified ? `<span class="ticket-gps-pill">✓ ${esc(fmtDist(o.gps_distance_m))}</span>` : `<span style="font-size:12px;color:var(--ink-muted)">—</span>`}</td>
             <td><span class="status-pill st-${esc(stShort)}">${esc(o.status)}</span></td>
-            <td>${esc(o.payment_method || o.payment_status)}</td>
+            <td>${esc(o.payment_method || o.payment_status)}<div style="font-size:11px;color:var(--ink-muted)">${o.payment_timing === "before" ? "Pay Before" : "Pay After"}${o.payment_ref ? " · " + esc(o.payment_ref) : ""}</div></td>
             <td>${formatDateTime(o.created)}</td>
             <td>${esc(o.handled_by || "—")}</td>
           </tr>
@@ -1883,6 +1953,8 @@ $("#settingsForm").onsubmit = async (e) => {
   payload.require_admin_otp = f.require_admin_otp.checked ? "1" : "0";
   payload.delivery_enabled = f.delivery_enabled.checked ? "1" : "0";
   payload.require_delivery_otp = f.require_delivery_otp.checked ? "1" : "0";
+  payload.allow_pay_before = f.allow_pay_before.checked ? "1" : "0";
+  payload.allow_pay_after = f.allow_pay_after.checked ? "1" : "0";
   payload.gps_guard_enabled = f.gps_guard_enabled.checked ? "1" : "0";
   payload.gps_guard_require_dine_in = f.gps_guard_require_dine_in.checked ? "1" : "0";
   payload.gps_guard_require_delivery = f.gps_guard_require_delivery.checked ? "1" : "0";
@@ -1930,6 +2002,9 @@ document.addEventListener("click", async (e) => {
     }
     const oPay = e.target.closest("[data-order-pay]");
     if (oPay) return openPayModal(Number(oPay.dataset.orderPay));
+
+    const oVerify = e.target.closest("[data-order-verify-pay]");
+    if (oVerify) return openVerifyPayModal(Number(oVerify.dataset.orderVerifyPay));
 
     const oDisp = e.target.closest("[data-order-dispatch]");
     if (oDisp) {

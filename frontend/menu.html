@@ -121,6 +121,37 @@
           </div>
         </div>
         <div id="gpsCartBox" class="gps-cart-box" hidden></div>
+        <div class="pay-timing-box" id="payTimingBox">
+          <div class="pay-timing-label">When would you like to pay?</div>
+          <div class="pay-timing-tabs" role="radiogroup" aria-label="Payment timing">
+            <button type="button" class="pay-timing-btn" id="payBeforeBtn" data-pay-timing="before">
+              <strong>Pay Before</strong>
+              <small id="payBeforeHint">Pay now</small>
+            </button>
+            <button type="button" class="pay-timing-btn active" id="payAfterBtn" data-pay-timing="after">
+              <strong>Pay After</strong>
+              <small id="payAfterHint">After meal</small>
+            </button>
+          </div>
+          <div id="payBeforeFields" hidden style="margin-top:8px">
+            <div class="field" style="margin-bottom:8px">
+              <label for="payMethodSelect">Payment method</label>
+              <select class="select" id="payMethodSelect">
+                <option value="UPI">UPI</option>
+                <option value="Card">Card</option>
+                <option value="Cash">Cash</option>
+              </select>
+            </div>
+            <div id="upiInfoBox" class="upi-info-box" hidden>
+              <span>UPI ID: <strong id="upiIdText"></strong></span>
+              <button type="button" class="btn btn-sm" id="copyUpiBtn">Copy</button>
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label for="payRefInput">UPI / Txn Ref ID (optional)</label>
+              <input class="input" id="payRefInput" maxlength="64" placeholder="e.g. 435612345678">
+            </div>
+          </div>
+        </div>
         <div class="field">
           <label for="orderNotes">Special instructions</label>
           <textarea class="textarea" id="orderNotes" maxlength="240" style="min-height:60px" placeholder="Less spicy, serve starters first, allergies…"></textarea>

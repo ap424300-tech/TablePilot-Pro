@@ -330,6 +330,17 @@
             </div>
 
             <div class="settings-divider"></div>
+            <h3 style="margin:0 0 6px">💳 Payment Timing Options (Dine-in &amp; Delivery)</h3>
+            <p style="margin:0 0 12px;font-size:13px;color:var(--ink-muted)">Let customers choose to pay before their meal/dispatch or pay after meal / on delivery.</p>
+            <div class="check-row" style="margin-bottom:12px">
+              <label class="check-label"><input type="checkbox" name="allow_pay_before" id="settingAllowPayBefore"> Allow Pay Before (Prepaid / Pay Now)</label>
+              <label class="check-label"><input type="checkbox" name="allow_pay_after" id="settingAllowPayAfter"> Allow Pay After (Counter / On Delivery)</label>
+            </div>
+            <div class="form-grid" style="margin-bottom:12px">
+              <div class="field"><label>Restaurant UPI ID (shown for Pay Before → UPI)</label><input class="input" name="upi_id" maxlength="100" placeholder="e.g. kesaricafe@upi"></div>
+            </div>
+
+            <div class="settings-divider"></div>
             <h3 style="margin:0 0 6px">🛵 Home Delivery Options</h3>
             <p style="margin:0 0 12px;font-size:13px;color:var(--ink-muted)">Configure doorstep delivery pricing, minimum order value, ETA, and maximum service radius.</p>
             <div class="check-row" style="margin-bottom:12px">

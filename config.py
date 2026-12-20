@@ -115,7 +115,8 @@ TABLE_STATUSES = ("Available", "Occupied", "Reserved", "Cleaning", "Disabled")
 ENQUIRY_STATUSES = ("New", "Contacted", "Converted", "Closed")
 
 PAYMENT_METHODS = ("Cash", "UPI", "Card", "Other")
-PAYMENT_STATUSES = ("Unpaid", "Paid", "Refunded")
+PAYMENT_STATUSES = ("Unpaid", "Pending", "Paid", "Refunded")
+PAYMENT_TIMINGS = ("before", "after")
 
 STAFF_ROLES = ("admin", "manager", "kitchen", "waiter", "rider")
 RIDER_STATUSES = ("Available", "On Delivery", "Offline")
@@ -146,6 +147,10 @@ DEFAULT_SETTINGS = {
     "delivery_eta_min": "35",
     "delivery_max_km": "5",
     "require_delivery_otp": "0",
+    # Payment timing options (for both dine-in and delivery)
+    "allow_pay_before": "1",
+    "allow_pay_after": "1",
+    "upi_id": "",
     # GPS Guard (geofencing) settings
     "gps_guard_enabled": "1",
     "gps_guard_require_dine_in": "1",

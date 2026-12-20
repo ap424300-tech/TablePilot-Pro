@@ -218,7 +218,9 @@ def init_db():
                 gps_distance_m REAL,
                 gps_verified INTEGER NOT NULL DEFAULT 0,
                 payment_status TEXT NOT NULL DEFAULT 'Unpaid',
+                payment_timing TEXT NOT NULL DEFAULT 'after',
                 payment_method TEXT NOT NULL DEFAULT '',
+                payment_ref TEXT NOT NULL DEFAULT '',
                 delivery_partner_id INTEGER,
                 delivery_partner_name TEXT NOT NULL DEFAULT '',
                 delivery_partner_phone TEXT NOT NULL DEFAULT '',
@@ -369,7 +371,9 @@ def init_db():
         _add_column_if_missing(conn, "orders", "gps_distance_m", "REAL")
         _add_column_if_missing(conn, "orders", "gps_verified", "INTEGER NOT NULL DEFAULT 0")
         _add_column_if_missing(conn, "orders", "payment_status", "TEXT NOT NULL DEFAULT 'Unpaid'")
+        _add_column_if_missing(conn, "orders", "payment_timing", "TEXT NOT NULL DEFAULT 'after'")
         _add_column_if_missing(conn, "orders", "payment_method", "TEXT NOT NULL DEFAULT ''")
+        _add_column_if_missing(conn, "orders", "payment_ref", "TEXT NOT NULL DEFAULT ''")
         _add_column_if_missing(conn, "orders", "rejection_reason", "TEXT NOT NULL DEFAULT ''")
         _add_column_if_missing(conn, "orders", "handled_by", "TEXT NOT NULL DEFAULT ''")
         _add_column_if_missing(conn, "orders", "updated_at", "TEXT")

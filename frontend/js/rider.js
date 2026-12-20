@@ -56,6 +56,7 @@ async function refreshBoard() {
     }
 
     const active = [...(data.out_for_delivery || []), ...(data.ready || [])];
+    rider.activeOrders = active;
     const done = data.delivered_today || [];
     $("#riderActiveCount").textContent = active.length;
     $("#riderDoneCount").textContent = done.length;
@@ -87,7 +88,13 @@ function renderActive(list) {
             <span class="badge badge-featured">${esc(o.status)}</span>
           </div>
           <div style="font-size:12.5px;color:var(--ink-muted)">
-            ${esc(o.code)} · ${money(o.total)} (${esc(o.payment_status)})
+            ${esc(o.code)} · ${money(o.total)} · ${
+              o.payment_status === "Paid"
+                ? `<strong style="color:var(--success)">PREPAID ✓ (${esc(o.payment_method || "Paid")})</strong>`
+                : o.payment_timing === "before"
+                  ? `<strong style="color:var(--warning)">Pay Before (Pending)</strong>`
+                  : `<strong style="color:var(--info)">Collect on delivery</strong>`
+            }
             ${o.delivery_partner_name && rider.user.role !== "rider" ? ` · 🛵 ${esc(o.delivery_partner_name)}` : ""}
           </div>
           <div class="rider-addr">
@@ -183,18 +190,22 @@ function startGpsWatch() {
 }
 
 function openDeliverModal(orderId) {
+  const activeOrders = rider.activeOrders || [];
+  const ord = activeOrders.find((o) => o.id === orderId);
+  const alreadyPaid = Boolean(ord && ord.payment_status === "Paid");
   openModal({
     title: "Confirm Delivery",
     bodyHtml: `
       <form id="rDelivForm">
+        ${alreadyPaid ? `<div style="background:var(--success-soft);color:var(--success);padding:8px 10px;border-radius:8px;font-size:12.5px;font-weight:700;margin-bottom:10px">✓ Already Paid — no cash collection needed.</div>` : ""}
         <div class="field">
           <label for="rOtp">Customer 4-digit OTP ${rider.requireOtp ? "*" : "(optional)"}</label>
           <input class="input" id="rOtp" name="otp" inputmode="numeric" maxlength="4" placeholder="e.g. 4829" ${rider.requireOtp ? "required" : ""}>
         </div>
         <div class="check-row">
-          <label class="check-label"><input type="checkbox" name="mark_paid" id="rPaid" checked> Payment collected</label>
+          <label class="check-label"><input type="checkbox" name="mark_paid" id="rPaid" ${alreadyPaid ? "" : "checked"}> ${alreadyPaid ? "Close order as Paid" : "Payment collected"}</label>
         </div>
-        <div class="field" id="rPayWrap">
+        <div class="field" id="rPayWrap" ${alreadyPaid ? "hidden" : ""}>
           <label for="rMethod">Payment method</label>
           <select class="select" id="rMethod" name="payment_method">
             <option value="UPI">UPI</option>
@@ -210,7 +221,7 @@ function openDeliverModal(orderId) {
     `,
     onMount(el, close) {
       el.querySelector("#rPaid").onchange = (e) => {
-        el.querySelector("#rPayWrap").hidden = !e.target.checked;
+        el.querySelector("#rPayWrap").hidden = !e.target.checked || alreadyPaid;
       };
       el.querySelector("#rDelivForm").onsubmit = async (e) => {
         e.preventDefault();
@@ -219,7 +230,7 @@ function openDeliverModal(orderId) {
           const res = await api(`/api/orders/${orderId}/deliver`, "POST", {
             otp: f.otp.value.trim(),
             mark_paid: f.mark_paid.checked,
-            payment_method: f.payment_method.value,
+            payment_method: alreadyPaid ? (ord.payment_method || "UPI") : f.payment_method.value,
           });
           toast(`Delivered ${res.code}!`, "success");
           close();

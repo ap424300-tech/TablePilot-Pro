@@ -22,6 +22,9 @@ const state = {
     delivery_min_order: 150,
     delivery_eta_min: 35,
     delivery_max_km: 5,
+    allow_pay_before: true,
+    allow_pay_after: true,
+    upi_id: "",
     gps_guard_enabled: false,
     gps_guard_configured: false,
     gps_guard_require_dine_in: true,
@@ -47,6 +50,7 @@ const state = {
   categories: [],
   menu: [],
   cart: {}, // { [itemId]: { qty, note } }
+  paymentTiming: "after",
   activeCategory: "All",
   diet: "all",
   availableOnly: false,
@@ -229,12 +233,58 @@ function applyOrderTypeUI() {
   // Delivery checkout fields
   $("#deliveryFields").hidden = !isDelivery;
   $("#customerNameLabel").textContent = isDelivery ? "Your name *" : "Your name (optional)";
-  $("#cartDisclaimer").textContent = isDelivery
-    ? `Pay on delivery (Cash / UPI / Card) · Est. ${state.restaurant.delivery_eta_min || 35} min.`
-    : "Pay at the counter after your meal.";
+  applyPaymentTimingUI();
 
   renderGpsUI();
   renderCart();
+}
+
+function applyPaymentTimingUI() {
+  const isDelivery = state.orderType === "delivery";
+  const allowBefore = state.restaurant.allow_pay_before !== false;
+  const allowAfter = state.restaurant.allow_pay_after !== false;
+
+  if (state.paymentTiming === "before" && !allowBefore) state.paymentTiming = "after";
+  if (state.paymentTiming === "after" && !allowAfter) state.paymentTiming = "before";
+
+  const beforeBtn = $("#payBeforeBtn");
+  const afterBtn = $("#payAfterBtn");
+  const box = $("#payTimingBox");
+  if (!box) return;
+
+  beforeBtn.hidden = !allowBefore;
+  afterBtn.hidden = !allowAfter;
+  beforeBtn.classList.toggle("active", state.paymentTiming === "before");
+  afterBtn.classList.toggle("active", state.paymentTiming === "after");
+
+  $("#payBeforeHint").textContent = isDelivery ? "Prepaid / Online" : "Pay before meal";
+  $("#payAfterHint").textContent = isDelivery ? "Pay on delivery" : "Pay at counter";
+
+  const isBefore = state.paymentTiming === "before";
+  $("#payBeforeFields").hidden = !isBefore;
+
+  const method = $("#payMethodSelect")?.value || "UPI";
+  const upiId = (state.restaurant.upi_id || "").trim();
+  const upiBox = $("#upiInfoBox");
+  if (upiBox) {
+    if (isBefore && method === "UPI" && upiId) {
+      $("#upiIdText").textContent = upiId;
+      upiBox.hidden = false;
+    } else {
+      upiBox.hidden = true;
+    }
+  }
+
+  const eta = state.restaurant.delivery_eta_min || 35;
+  if (isDelivery) {
+    $("#cartDisclaimer").textContent = isBefore
+      ? `Pay before dispatch (${method}) · Staff verifies payment · Est. ${eta} min.`
+      : `Pay on delivery (Cash / UPI / Card) · Est. ${eta} min.`;
+  } else {
+    $("#cartDisclaimer").textContent = isBefore
+      ? `Pay before your meal (${method}) · Staff confirms payment before serving.`
+      : "Pay at the counter after your meal.";
+  }
 }
 
 async function switchOrderMode(nextMode) {
@@ -785,6 +835,13 @@ async function refreshTrackedOrders() {
             <span class="track-code" style="margin-left:6px">${esc(o.code)}</span>
             <span style="font-size:12.5px;color:var(--ink-muted);margin-left:8px">${isDel ? "Home delivery" : "Table " + o.table_no} · ${money(o.total)} · ${formatTimeAgo(o.created)}</span>
             ${o.gps_verified ? `<span class="badge badge-veg" style="margin-left:6px">GPS ✓</span>` : ""}
+            ${
+              o.payment_status === "Paid"
+                ? `<span class="pay-pill paid">✓ Paid${o.payment_method ? " · " + esc(o.payment_method) : ""}</span>`
+                : o.payment_timing === "before"
+                  ? `<span class="pay-pill pending">Pay Before · ${esc(o.payment_status || "Pending")}</span>`
+                  : `<span class="pay-pill after">${isDel ? "Pay on Delivery" : "Pay After"}</span>`
+            }
             ${formatPrepBadge(o)}
           </div>
           <div style="display:flex;align-items:center;gap:8px">
@@ -983,7 +1040,12 @@ async function placeOrder() {
       items,
       notes: $("#orderNotes").value,
       customer_name: customerName,
+      payment_timing: state.paymentTiming,
     };
+    if (state.paymentTiming === "before") {
+      payload.payment_method = $("#payMethodSelect")?.value || "UPI";
+      payload.payment_ref = $("#payRefInput")?.value.trim() || "";
+    }
     if (isDelivery) {
       payload.customer_phone = customerPhone;
       payload.delivery_address = deliveryAddress;
@@ -1005,6 +1067,7 @@ async function placeOrder() {
     state.cart = {};
     saveCart();
     $("#orderNotes").value = "";
+    if ($("#payRefInput")) $("#payRefInput").value = "";
     if (!isDelivery) $("#customerName").value = "";
     $("#cartCard").classList.remove("mobile-open");
     toast(
@@ -1040,6 +1103,7 @@ function bindControls() {
     state.sort = e.target.value;
     renderMenu();
   });
+  $("#payMethodSelect")?.addEventListener("change", applyPaymentTimingUI);
   $("#serviceReqBtn").addEventListener("click", openServiceRequestModal);
   $("#trackBtn").addEventListener("click", openTrackLookupModal);
   $("#placeOrderBtn").addEventListener("click", placeOrder);
@@ -1061,6 +1125,20 @@ function bindControls() {
   });
 
   document.addEventListener("click", (e) => {
+    const payTimingBtn = e.target.closest("[data-pay-timing]");
+    if (payTimingBtn) {
+      state.paymentTiming = payTimingBtn.dataset.payTiming;
+      applyPaymentTimingUI();
+      return;
+    }
+    const copyUpi = e.target.closest("#copyUpiBtn");
+    if (copyUpi) {
+      const id = (state.restaurant.upi_id || "").trim();
+      if (id && navigator.clipboard) {
+        navigator.clipboard.writeText(id).then(() => toast("UPI ID copied!", "success")).catch(() => {});
+      }
+      return;
+    }
     const modeBtn = e.target.closest("[data-mode]");
     if (modeBtn) {
       switchOrderMode(modeBtn.dataset.mode);
